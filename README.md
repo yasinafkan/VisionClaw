@@ -10,6 +10,11 @@ Built on [Meta Wearables DAT SDK](https://github.com/facebook/meta-wearables-dat
 
 **Supported platforms:** iOS (iPhone) and Android (Pixel, Samsung, etc.)
 
+> **Gemini Live update:** Issue #82 is addressed by using `gemini-3.8-live`
+> instead of the retired `gemini-2.5-flash-native-audio-preview-12-2025`
+> preview endpoint. The replacement is configured in `agent/fly.toml` and as
+> the agent fallback in `agent/main.py`.
+
 ## What It Does
 
 Put on your glasses, tap the AI button, and talk:

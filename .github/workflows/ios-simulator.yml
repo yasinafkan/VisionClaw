@@ -1,0 +1,44 @@
+name: iOS Simulator build
+
+on:
+  push:
+    branches:
+      - "fix/gemini-live-82"
+      - "main"
+  pull_request:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create local placeholder secrets
+        run: |
+          cp samples/CameraAccess/CameraAccess/Secrets.swift.example \
+             samples/CameraAccess/CameraAccess/Secrets.swift
+
+      - name: Resolve packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project samples/CameraAccess/CameraAccess.xcodeproj \
+            -scheme CameraAccess
+
+      - name: Build iOS Simulator app
+        run: |
+          xcodebuild build \
+            -project samples/CameraAccess/CameraAccess.xcodeproj \
+            -scheme CameraAccess \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload build log data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-build
+          path: build/DerivedData
