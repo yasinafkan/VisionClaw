@@ -1,4 +1,4 @@
-name: iOS Simulator build
+name: iOS build
 
 on:
   push:
@@ -36,9 +36,29 @@ jobs:
             -derivedDataPath build/DerivedData \
             CODE_SIGNING_ALLOWED=NO
 
-      - name: Upload build log data
-        if: always()
+      - name: Build unsigned iPhone app
+        run: |
+          xcodebuild build \
+            -project samples/CameraAccess/CameraAccess.xcodeproj \
+            -scheme CameraAccess \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package unsigned IPA
+        run: |
+          APP="$(find build/DerivedData/Build/Products/Release-iphoneos build/DerivedData/Build/Products/Debug-iphoneos -name 'CameraAccess.app' -type d -print -quit)"
+          test -n "$APP"
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build
+          zip -qry VisionClaw-unsigned.ipa Payload
+
+      - name: Upload simulator and unsigned IPA artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ios-build
-          path: build/DerivedData
+          name: visionclaw-ios-build
+          path: |
+            build/DerivedData/Build/Products/*-iphonesimulator/*.app
+            build/VisionClaw-unsigned.ipa

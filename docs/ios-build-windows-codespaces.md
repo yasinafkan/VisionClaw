@@ -12,21 +12,29 @@ build an iPhone app natively. The least-cost options are:
 
 ## Free: sideload with a personal Apple account
 
-To install on iPhone 14 Pro, use a Mac owned by the user and Xcode:
+The most convenient Windows/Codespaces-compatible workflow is an unsigned
+IPA plus SideStore or iloader:
+
+1. Download `VisionClaw-unsigned.ipa` from the GitHub Actions artifact.
+2. Install SideStore and LocalDevVPN, then import the IPA. SideStore uses the
+   user's free Apple ID to create a personal development signature.
+3. Trust the personal developer profile in iPhone Settings after installation.
+4. Keep LocalDevVPN enabled while refreshing and reinstalling the app.
+5. A free Apple account normally requires refreshing every 7 days.
+
+The initial SideStore setup is a user-side computer action. Do not enter the
+Apple ID or certificate files into this repository or Codespaces. The unsigned
+IPA is not directly installable until SideStore or Xcode signs it.
+
+The more direct alternative is Xcode on a Mac:
 
 1. Sign in to Xcode with the same Apple ID used on the iPhone.
 2. Open `samples/CameraAccess/CameraAccess.xcodeproj`.
-3. Set the app's signing Team to the personal Apple ID and change
-   `PRODUCT_BUNDLE_IDENTIFIER` if the current identifier is unavailable.
+3. Set the app signing Team and change `PRODUCT_BUNDLE_IDENTIFIER` if the
+   current identifier is unavailable.
 4. Copy `Secrets.swift.example` to `CameraAccess/Secrets.swift`, add the Gemini
-   key locally, and select an iPhone 14 Pro destination.
-5. Build and Run. The free Apple account normally signs for 7 days and requires
-   rebuilding/re-signing after expiration.
-
-AltStore or SideStore can automate refresh of free-personal-account
-signatures. They require the user's Apple ID and a compatible workflow; keep
-credentials out of the repository and never put them in CI secrets unless the
-user explicitly chooses that distribution model.
+   key locally, and select iPhone 14 Pro.
+5. Build and Run.
 
 ## Free: Windows remote access to macOS
 
