@@ -12,6 +12,7 @@ final class WakeWordListener {
   private var isStarting = false
   private var tapInstalled = false
   private var restartingRecognition = false
+  private var hasActiveAudioSession = false
   private(set) var isListening = false
 
   func start(onWake: @escaping () -> Void) {
@@ -49,10 +50,13 @@ final class WakeWordListener {
     recognitionTask = nil
     onWake = nil
     if audioEngine.isRunning { audioEngine.stop() }
-    do {
-      try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    } catch {
-      NSLog("[WakeWord] audio session deactivation failed: %@", error.localizedDescription)
+    if hasActiveAudioSession {
+      hasActiveAudioSession = false
+      do {
+        try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      } catch {
+        NSLog("[WakeWord] audio session deactivation failed: %@", error.localizedDescription)
+      }
     }
   }
 
@@ -76,6 +80,7 @@ final class WakeWordListener {
         try audioSession.setPreferredInput(glassesMic)
       }
       try audioSession.setActive(true)
+      hasActiveAudioSession = true
       let input = audioEngine.inputNode
       let format = input.outputFormat(forBus: 0)
       guard format.sampleRate > 0 else {
@@ -98,10 +103,13 @@ final class WakeWordListener {
       recognitionTask?.cancel()
       recognitionTask = nil
       if audioEngine.isRunning { audioEngine.stop() }
-      do {
-        try audioSession.setActive(false, options: .notifyOthersOnDeactivation)
-      } catch {
-        NSLog("[WakeWord] audio session cleanup failed: %@", error.localizedDescription)
+      if hasActiveAudioSession {
+        hasActiveAudioSession = false
+        do {
+          try audioSession.setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+          NSLog("[WakeWord] audio session cleanup failed: %@", error.localizedDescription)
+        }
       }
       NSLog("[WakeWord] could not start local recognition: %@", error.localizedDescription)
     }
