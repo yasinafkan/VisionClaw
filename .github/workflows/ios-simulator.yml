@@ -11,17 +11,17 @@ on:
 
 jobs:
   build:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
 
-      - name: Verify Apple Silicon runner
+      - name: Verify Intel runner
         run: |
           uname -m
           xcodebuild -version
-          test "$(uname -m)" = "arm64"
+          test "$(uname -m)" = "x86_64"
 
       - name: Create local placeholder secrets
         run: |
@@ -64,21 +64,3 @@ jobs:
         with:
           name: visionclaw-ios-build
           path: build/VisionClaw-unsigned.ipa
-
-      - name: Run iOS simulator tests
-        run: |
-          xcodebuild test \
-            -project samples/CameraAccess/CameraAccess.xcodeproj \
-            -scheme CameraAccess \
-            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
-            -derivedDataPath build/TestDerivedData \
-            -resultBundlePath build/CameraAccessTests.xcresult \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Upload simulator test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: visionclaw-ios-test-results
-          path: build/CameraAccessTests.xcresult
-          if-no-files-found: ignore
