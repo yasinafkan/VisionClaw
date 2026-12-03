@@ -421,7 +421,7 @@ final class GeminiLiveSession {
           }
         }
       case .failure(let error):
-        _ = captureContinuation.yield(.failure(error))
+        _ = captureContinuation.yield(.failure(error.localizedDescription))
       }
     }
     inputTapInstalled = true
