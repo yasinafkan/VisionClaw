@@ -19,6 +19,8 @@
 		AA10CAFE0000000000000001 /* LiveKit in Frameworks */ = {isa = PBXBuildFile; productRef = AA10CAFE0000000000000002 /* LiveKit */; };
 		8FD96B952E6F0F7D00F56AB1 /* MWDATCore in Frameworks */ = {isa = PBXBuildFile; productRef = 8FD96B942E6F0F7D00F56AB1 /* MWDATCore */; };
 		8FD96B952E6F0F7D00F56AB2 /* MWDATCamera in Frameworks */ = {isa = PBXBuildFile; productRef = 8FD96B942E6F0F7D00F56AB2 /* MWDATCamera */; };
+		E699CC942E8150670052C244 /* MWDATCore in Test Frameworks */ = {isa = PBXBuildFile; productRef = 8FD96B942E6F0F7D00F56AB1 /* MWDATCore */; };
+		E699CC942E8150670052C245 /* MWDATMockDevice in Test Frameworks */ = {isa = PBXBuildFile; productRef = E699CC942E8150670052C243 /* MWDATMockDevice */; };
 		8FFD5FF52E8422580035E446 /* CircleButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FFD5FF22E8422580035E446 /* CircleButton.swift */; };
 		8FFD5FF62E8422580035E446 /* CustomButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FFD5FF32E8422580035E446 /* CustomButton.swift */; };
 		8FFD602C2E8433E20035E446 /* MockDeviceKitViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FFD60292E8433E20035E446 /* MockDeviceKitViewModel.swift */; };
@@ -123,6 +125,15 @@
 				8FD96B952E6F0F7D00F56AB1 /* MWDATCore in Frameworks */,
 				8FD96B952E6F0F7D00F56AB2 /* MWDATCamera in Frameworks */,
 				AA10CAFE0000000000000001 /* LiveKit in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E699CC942E8150670052C246 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E699CC942E8150670052C244 /* MWDATCore in Test Frameworks */,
+				E699CC942E8150670052C245 /* MWDATMockDevice in Test Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -286,6 +297,7 @@
 			buildConfigurationList = E699CC9D2E8150670052C240 /* Build configuration list for PBXNativeTarget "CameraAccessTests" */;
 			buildPhases = (
 				E699CC912E8150670052C240 /* Sources */,
+				E699CC942E8150670052C246 /* Frameworks */,
 				E699CC932E8150670052C240 /* Resources */,
 			);
 			buildRules = (
@@ -298,6 +310,8 @@
 			);
 			name = CameraAccessTests;
 			packageProductDependencies = (
+				8FD96B942E6F0F7D00F56AB1 /* MWDATCore */,
+				E699CC942E8150670052C243 /* MWDATMockDevice */,
 			);
 			productName = CameraAccessTests;
 			productReference = E699CC952E8150670052C240 /* CameraAccessTests.xctest */;
@@ -711,6 +725,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 95F7F3332DEF0D91006D1C1A /* XCRemoteSwiftPackageReference "meta-wearables-dat-ios" */;
 			productName = MWDATCamera;
+		};
+		E699CC942E8150670052C243 /* MWDATMockDevice */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 95F7F3332DEF0D91006D1C1A /* XCRemoteSwiftPackageReference "meta-wearables-dat-ios" */;
+			productName = MWDATMockDevice;
 		};
 		AA10CAFE0000000000000002 /* LiveKit */ = {
 			isa = XCSwiftPackageProductDependency;
