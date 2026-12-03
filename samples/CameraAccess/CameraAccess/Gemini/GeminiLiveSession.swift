@@ -126,21 +126,53 @@ final class GeminiLiveSession {
     socket = task
     setupComplete = false
     task.resume()
-    try await task.send(.string(try setupMessage()))
-
-    let firstMessage = try await task.receive()
-    guard case .string(let text) = firstMessage,
-          let data = text.data(using: .utf8),
-          let response = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-          response["setupComplete"] != nil else {
+    let firstMessage: URLSessionWebSocketTask.Message
+    do {
+      try await task.send(.string(try setupMessage()))
+      firstMessage = try await task.receive()
+    } catch {
       throw NSError(
         domain: "GeminiLiveSession",
-        code: 2,
-        userInfo: [NSLocalizedDescriptionKey: "Gemini did not confirm the Live session setup."]
+        code: 6,
+        userInfo: [NSLocalizedDescriptionKey: "Gemini Live connection failed: \(safeErrorDescription(error.localizedDescription))"]
       )
+    }
+
+    let data: Data
+    switch firstMessage {
+    case .string(let text):
+      data = Data(text.utf8)
+    case .data(let payload):
+      data = payload
+    @unknown default:
+      throw NSError(domain: "GeminiLiveSession", code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Gemini returned an unsupported setup response."])
+    }
+    guard let response = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      throw NSError(domain: "GeminiLiveSession", code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Gemini returned an invalid setup response."])
+    }
+    if let serverError = response["error"] as? [String: Any] {
+      let message = serverError["message"] as? String ?? "Unknown server error."
+      let code = serverError["code"] as? Int
+      let status = serverError["status"] as? String
+      let details = [code.map { "code \($0)" }, status].compactMap { $0 }.joined(separator: ", ")
+      let prefix = details.isEmpty ? "Gemini Live API error" : "Gemini Live API error (\(details))"
+      throw NSError(domain: "GeminiLiveSession", code: code ?? 2,
+                    userInfo: [NSLocalizedDescriptionKey: "\(prefix): \(safeErrorDescription(message))"])
+    }
+    guard response["setupComplete"] is [String: Any] else {
+      throw NSError(domain: "GeminiLiveSession", code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Gemini returned a setup response without setupComplete."])
     }
     guard generation == connectionGeneration, wantsSession else { throw CancellationError() }
     setupComplete = true
+  }
+
+  private func safeErrorDescription(_ description: String) -> String {
+    let apiKey = GeminiConfig.apiKey
+    guard !apiKey.isEmpty else { return description }
+    return description.replacingOccurrences(of: apiKey, with: "[REDACTED]")
   }
 
   private func setupMessage() throws -> String {
@@ -190,7 +222,7 @@ final class GeminiLiveSession {
         sendTask = nil
         if socket === task { socket = nil }
         task.cancel(with: .goingAway, reason: nil)
-        NSLog("[Gemini] WebSocket disconnected: %@", error.localizedDescription)
+        NSLog("[Gemini] WebSocket disconnected: %@", safeErrorDescription(error.localizedDescription))
         await reconnect()
         return
       }
@@ -321,7 +353,7 @@ final class GeminiLiveSession {
         do {
           try await socket.send(.string(string))
         } catch {
-          NSLog("[Gemini] realtime input send failed: %@", error.localizedDescription)
+          NSLog("[Gemini] realtime input send failed: %@", self.safeErrorDescription(error.localizedDescription))
         }
       }
     } catch {
@@ -363,7 +395,7 @@ final class GeminiLiveSession {
           self.startReceiving()
           return
         } catch {
-          NSLog("[Gemini] reconnect failed: %@", error.localizedDescription)
+          NSLog("[Gemini] reconnect failed: %@", self.safeErrorDescription(error.localizedDescription))
           delay = min(delay * 2, 30)
         }
       }
