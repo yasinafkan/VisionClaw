@@ -8,8 +8,10 @@
 
 import AVFoundation
 import Foundation
+#if !arch(x86_64)
 import MWDATCore
 import MWDATMockDevice
+#endif
 import SwiftUI
 import XCTest
 
@@ -18,6 +20,7 @@ import XCTest
 @MainActor
 class ViewModelIntegrationTests: XCTestCase {
 
+#if !arch(x86_64)
   private var mockDevice: MockRaybanMeta?
   private var cameraKit: MockCameraKit?
 
@@ -46,6 +49,7 @@ class ViewModelIntegrationTests: XCTestCase {
     cameraKit = nil
     try await super.tearDown()
   }
+#endif
 
   // MARK: - Video Streaming Flow Tests
 
@@ -87,6 +91,7 @@ class ViewModelIntegrationTests: XCTestCase {
     XCTAssertNotEqual(audio, Data(repeating: 0, count: audio.count))
   }
 
+#if !arch(x86_64)
   func testVideoStreamingFlow() async throws {
     guard let camera = cameraKit else {
       XCTFail("Mock device and camera should be available")
@@ -194,4 +199,5 @@ class ViewModelIntegrationTests: XCTestCase {
     XCTAssertFalse(viewModel.isStreaming)
     XCTAssertTrue([.stopped, .waiting].contains(viewModel.streamingStatus))
   }
+#endif
 }
