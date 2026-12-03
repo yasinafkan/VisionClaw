@@ -52,7 +52,7 @@ jobs:
           APP="$(find build -type d -name 'CameraAccess.app' -print -quit)"
           test -n "$APP"
           EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
-          lipo -verify_arch arm64 "$APP/$EXECUTABLE"
+          lipo "$APP/$EXECUTABLE" -verify_arch arm64
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/
           cd build
