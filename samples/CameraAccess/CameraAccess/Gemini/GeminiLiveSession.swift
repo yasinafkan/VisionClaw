@@ -13,6 +13,30 @@ private enum GeminiLiveSessionError: LocalizedError {
   }
 }
 
+private final class AudioDropReporter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var pendingCount = 0
+  private var notificationScheduled = false
+
+  func recordDrop() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    pendingCount += 1
+    guard !notificationScheduled else { return false }
+    notificationScheduled = true
+    return true
+  }
+
+  func takePendingCount() -> Int {
+    lock.lock()
+    defer { lock.unlock() }
+    let count = pendingCount
+    pendingCount = 0
+    notificationScheduled = false
+    return count
+  }
+}
+
 @MainActor
 final class GeminiLiveSession {
   struct AudioDiagnostics: Equatable {
@@ -44,6 +68,7 @@ final class GeminiLiveSession {
   private let audioEngine = AVAudioEngine()
   private let player = AVAudioPlayerNode()
   private let ciContext = CIContext()
+  private let audioDropReporter = AudioDropReporter()
   private var socket: URLSessionWebSocketTask?
   private var receiveTask: Task<Void, Never>?
   private var reconnectTask: Task<Void, Never>?
@@ -378,13 +403,15 @@ final class GeminiLiveSession {
         }
       }
     }
+    let dropReporter = audioDropReporter
     input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
       switch Self.convert(buffer, using: converter, format: pcmFormat) {
       case .success(let audio):
-        if case .dropped = captureContinuation.yield(.audio(audio)) {
+        if case .dropped = captureContinuation.yield(.audio(audio)),
+           dropReporter.recordDrop() {
           Task { @MainActor [weak self] in
             guard let self else { return }
-            self.audioDiagnostics.droppedPackets += 1
+            self.audioDiagnostics.droppedPackets += self.audioDropReporter.takePendingCount()
             self.reportAudioError("Microphone processing queue is full; audio frames are being dropped.")
           }
         }
