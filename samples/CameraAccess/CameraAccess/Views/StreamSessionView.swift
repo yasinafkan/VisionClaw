@@ -57,6 +57,10 @@ struct StreamSessionView: View {
   }
 
   var body: some View {
+    captureLifecycle
+  }
+
+  private var rootContent: some View {
     ZStack {
       if captureSource == .iPhoneCamera {
         LiveKitStreamView(session: liveKit)
@@ -93,126 +97,142 @@ struct StreamSessionView: View {
         Color.black.edgesIgnoringSafeArea(.all)
       }
     }
-    .task {
-      viewModel.onDecodedFrame = { [weak liveKit] pixelBuffer in
-        liveKit?.pushGlassesFrame(pixelBuffer)
-      }
-      liveKit.updateWakeWordListening(isForeground: scenePhase == .active)
-      if captureSource == .iPhoneCamera {
-        if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
-          await liveKit.preparePreview()
-        } else {
-          await liveKit.start()
+  }
+
+  private var streamLifecycle: some View {
+    rootContent
+      .task {
+        viewModel.onDecodedFrame = { [weak liveKit] pixelBuffer in
+          liveKit?.pushGlassesFrame(pixelBuffer)
         }
-      }
-    }
-    .onChange(of: scenePhase) { phase in
-      liveKit.updateWakeWordListening(isForeground: phase == .active)
-    }
-    .onChange(of: viewModel.streamingStatus) { status in
-      // Glasses mode: the call rides the DAT stream's lifecycle. Open the room
-      // only once frames are actually flowing (.streaming), so the buffer-track
-      // publish has a frame to settle its dimensions instead of timing out. A
-      // transient .waiting (glasses briefly asleep) keeps the call alive; only
-      // a real .stopped ends it. Gating on isStreaming (which is true during
-      // .waiting) opened the room before any frame and made the publish race.
-      guard captureSource == .glasses else { return }
-      Task {
-        if status == .streaming {
+        liveKit.updateWakeWordListening(isForeground: scenePhase == .active)
+        if captureSource == .iPhoneCamera {
           if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
             await liveKit.preparePreview()
           } else {
             await liveKit.start()
           }
-        } else if status == .stopped, liveKit.isActive {
-          await liveKit.stop()
         }
       }
-    }
-    .onChange(of: intelligenceRaw) { _ in
-      // The brain is chosen at session start (room-token metadata), so a live
-      // call redials itself to apply the switch -- the user flips a toggle and
-      // three seconds later the other model picks up.
-      Task {
-        if liveKit.isActive {
-          await liveKit.stop()
-          await liveKit.start()
-        }
+      .onChange(of: scenePhase) { phase in
+        liveKit.updateWakeWordListening(isForeground: phase == .active)
       }
-    }
-    .onChange(of: connectionModeRaw) { newMode in
-      Task {
-        if liveKit.isActive { await liveKit.stop() }
-        if newMode == VoiceConnectionMode.directGemini.rawValue {
-          if captureSource == .iPhoneCamera || viewModel.isStreaming {
-            await liveKit.preparePreview()
+      .onChange(of: viewModel.streamingStatus) { status in
+        // Glasses mode: the call rides the DAT stream's lifecycle. Open the room
+        // only once frames are actually flowing (.streaming), so the buffer-track
+        // publish has a frame to settle its dimensions instead of timing out. A
+        // transient .waiting (glasses briefly asleep) keeps the call alive; only
+        // a real .stopped ends it. Gating on isStreaming (which is true during
+        // .waiting) opened the room before any frame and made the publish race.
+        guard captureSource == .glasses else { return }
+        Task {
+          if status == .streaming {
+            if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
+              await liveKit.preparePreview()
+            } else {
+              await liveKit.start()
+            }
+          } else if status == .stopped, liveKit.isActive {
+            await liveKit.stop()
           }
-          liveKit.updateWakeWordListening(isForeground: scenePhase == .active)
-        } else if captureSource == .iPhoneCamera || viewModel.streamingStatus == .streaming {
-          await liveKit.start()
         }
       }
-    }
-    .onChange(of: assistiveMode) { _ in
-      // The prompt profile is fixed at session start too; redial like an
-      // engine switch so the change is heard on the very next reply.
-      Task {
-        if liveKit.isActive {
-          await liveKit.stop()
-          await liveKit.start()
+  }
+
+  private var settingsLifecycle: some View {
+    streamLifecycle
+      .onChange(of: intelligenceRaw) { _ in
+        // The brain is chosen at session start (room-token metadata), so a live
+        // call redials itself to apply the switch -- the user flips a toggle and
+        // three seconds later the other model picks up.
+        Task {
+          if liveKit.isActive {
+            await liveKit.stop()
+            await liveKit.start()
+          }
         }
       }
-    }
-    // Siri, Shortcuts and the Action Button (CallIntents.swift). Start never
-    // hangs up a live call; in glasses mode it wakes the stream, whose
-    // .streaming status opens the call as usual.
-    .onReceive(CallCommands.shared.startRequests) { _ in
-      Task {
-        guard !liveKit.isActive else { return }
-        if captureSource == .glasses, !viewModel.isStreaming {
-          await viewModel.handleStartStreaming()
-        } else {
-          await liveKit.start()
+      .onChange(of: connectionModeRaw) { newMode in
+        Task {
+          if liveKit.isActive { await liveKit.stop() }
+          if newMode == VoiceConnectionMode.directGemini.rawValue {
+            if captureSource == .iPhoneCamera || viewModel.isStreaming {
+              await liveKit.preparePreview()
+            }
+            liveKit.updateWakeWordListening(isForeground: scenePhase == .active)
+          } else if captureSource == .iPhoneCamera || viewModel.streamingStatus == .streaming {
+            await liveKit.start()
+          }
         }
       }
-    }
-    .onReceive(CallCommands.shared.endRequests) { _ in
-      Task {
-        if liveKit.isActive { await liveKit.stop() }
+      .onChange(of: assistiveMode) { _ in
+        // The prompt profile is fixed at session start too; redial like an
+        // engine switch so the change is heard on the very next reply.
+        Task {
+          if liveKit.isActive {
+            await liveKit.stop()
+            await liveKit.start()
+          }
+        }
       }
-    }
-    .onChange(of: captureSourceRaw) { newRaw in
-      glassesAutoStarted = false
-      Task {
-        if liveKit.isActive { await liveKit.stop() }
-        if CaptureSource(rawValue: newRaw) == .iPhoneCamera {
-          if viewModel.isStreaming { await viewModel.stopSession() }
-          if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
-            await liveKit.preparePreview()
+  }
+
+  private var commandLifecycle: some View {
+    settingsLifecycle
+      // Siri, Shortcuts and the Action Button (CallIntents.swift). Start never
+      // hangs up a live call; in glasses mode it wakes the stream, whose
+      // .streaming status opens the call as usual.
+      .onReceive(CallCommands.shared.startRequests) { _ in
+        Task {
+          guard !liveKit.isActive else { return }
+          if captureSource == .glasses, !viewModel.isStreaming {
+            await viewModel.handleStartStreaming()
           } else {
             await liveKit.start()
           }
-        } else {
-          await liveKit.stop()
-          if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue,
-             viewModel.streamingStatus == .streaming {
-            await liveKit.preparePreview()
+        }
+      }
+      .onReceive(CallCommands.shared.endRequests) { _ in
+        Task {
+          if liveKit.isActive { await liveKit.stop() }
+        }
+      }
+  }
+
+  private var captureLifecycle: some View {
+    commandLifecycle
+      .onChange(of: captureSourceRaw) { newRaw in
+        glassesAutoStarted = false
+        Task {
+          if liveKit.isActive { await liveKit.stop() }
+          if CaptureSource(rawValue: newRaw) == .iPhoneCamera {
+            if viewModel.isStreaming { await viewModel.stopSession() }
+            if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
+              await liveKit.preparePreview()
+            } else {
+              await liveKit.start()
+            }
+          } else {
+            await liveKit.stop()
+            if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue,
+               viewModel.streamingStatus == .streaming {
+              await liveKit.preparePreview()
+            }
           }
         }
       }
-    }
-    .onChange(of: viewModel.glassesIssue) { issue in
-      // The placeholder is the app's only voice for a dropped glasses link, so
-      // read it out -- otherwise losing the stream is silent.
-      guard captureSource == .glasses,
-            issue == StreamSessionViewModel.GlassesIssue.reconnecting else { return }
-      let placeholder = glassesPlaceholder
-      A11y.announce("\(placeholder.title). \(placeholder.caption)")
-    }
-    .alert("Error", isPresented: $viewModel.showError) {
-      Button("OK") { viewModel.dismissError() }
-    } message: {
-      Text(viewModel.errorMessage)
-    }
+      .onChange(of: viewModel.glassesIssue) { issue in
+        // The placeholder is the app's only voice for a dropped glasses link, so
+        // read it out -- otherwise losing the stream is silent.
+        guard captureSource == .glasses,
+              issue == StreamSessionViewModel.GlassesIssue.reconnecting else { return }
+        let placeholder = glassesPlaceholder
+        A11y.announce("\(placeholder.title). \(placeholder.caption)")
+      }
+      .alert("Error", isPresented: $viewModel.showError) {
+        Button("OK") { viewModel.dismissError() }
+      } message: {
+        Text(viewModel.errorMessage)
+      }
   }
 }

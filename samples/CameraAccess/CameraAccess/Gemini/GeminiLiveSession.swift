@@ -5,6 +5,14 @@ import Foundation
 import ImageIO
 import UIKit
 
+private enum GeminiLiveSessionError: LocalizedError {
+  case invalidUTF8Payload
+
+  var errorDescription: String? {
+    "Serialized JSON payload was not valid UTF-8."
+  }
+}
+
 @MainActor
 final class GeminiLiveSession {
   var onCaption: ((String, Bool) -> Void)?
@@ -153,7 +161,7 @@ final class GeminiLiveSession {
     ]
     let data = try JSONSerialization.data(withJSONObject: setup)
     guard let string = String(data: data, encoding: .utf8) else {
-      throw URLError(.cannotEncodeContentData)
+      throw GeminiLiveSessionError.invalidUTF8Payload
     }
     return string
   }
@@ -302,7 +310,7 @@ final class GeminiLiveSession {
     do {
       let message = try JSONSerialization.data(withJSONObject: ["realtimeInput": input])
       guard let string = String(data: message, encoding: .utf8) else {
-        throw URLError(.cannotEncodeContentData)
+        throw GeminiLiveSessionError.invalidUTF8Payload
       }
       let previousSend = sendTask
       let generation = connectionGeneration
