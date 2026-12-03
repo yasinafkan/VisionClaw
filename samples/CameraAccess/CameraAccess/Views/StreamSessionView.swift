@@ -9,10 +9,9 @@
 //
 // StreamSessionView.swift
 //
-// The app's front door. Phone mode joins a LiveKit room on sight -- camera,
-// mic and the assistant all come up together; everything intelligent lives
-// server-side. Glasses mode keeps the DAT streaming flow (assistant voice for
-// glasses returns when their frames publish into the room as a track).
+// The app's front door. Direct Gemini mode opens the camera and local wake-word
+// listener without sending media until a session starts. Legacy mode continues
+// to join the existing Gateway + LiveKit room.
 //
 
 import MWDATCore
@@ -24,8 +23,10 @@ struct StreamSessionView: View {
   private let wearablesViewModel: WearablesViewModel?
   @StateObject private var viewModel: StreamSessionViewModel
   @StateObject private var liveKit = LiveKitSession()
+  @Environment(\.scenePhase) private var scenePhase
   @AppStorage(CaptureSource.defaultsKey) private var captureSourceRaw = CaptureSource.iPhoneCamera.rawValue
   @AppStorage(IntelligenceEngine.defaultsKey) private var intelligenceRaw = IntelligenceEngine.openai.rawValue
+  @AppStorage(VoiceConnectionMode.defaultsKey) private var connectionModeRaw = VoiceConnectionMode.directGemini.rawValue
   @AppStorage(SettingsManager.assistiveModeKey) private var assistiveMode = false
   @State private var glassesAutoStarted = false
 
@@ -96,9 +97,17 @@ struct StreamSessionView: View {
       viewModel.onDecodedFrame = { [weak liveKit] pixelBuffer in
         liveKit?.pushGlassesFrame(pixelBuffer)
       }
+      liveKit.updateWakeWordListening(isForeground: scenePhase == .active)
       if captureSource == .iPhoneCamera {
-        await liveKit.start()
+        if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
+          await liveKit.preparePreview()
+        } else {
+          await liveKit.start()
+        }
       }
+    }
+    .onChange(of: scenePhase) { phase in
+      liveKit.updateWakeWordListening(isForeground: phase == .active)
     }
     .onChange(of: viewModel.streamingStatus) { status in
       // Glasses mode: the call rides the DAT stream's lifecycle. Open the room
@@ -110,7 +119,11 @@ struct StreamSessionView: View {
       guard captureSource == .glasses else { return }
       Task {
         if status == .streaming {
-          await liveKit.start()
+          if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
+            await liveKit.preparePreview()
+          } else {
+            await liveKit.start()
+          }
         } else if status == .stopped, liveKit.isActive {
           await liveKit.stop()
         }
@@ -123,6 +136,19 @@ struct StreamSessionView: View {
       Task {
         if liveKit.isActive {
           await liveKit.stop()
+          await liveKit.start()
+        }
+      }
+    }
+    .onChange(of: connectionModeRaw) { newMode in
+      Task {
+        if liveKit.isActive { await liveKit.stop() }
+        if newMode == VoiceConnectionMode.directGemini.rawValue {
+          if captureSource == .iPhoneCamera || viewModel.isStreaming {
+            await liveKit.preparePreview()
+          }
+          liveKit.updateWakeWordListening(isForeground: scenePhase == .active)
+        } else if captureSource == .iPhoneCamera || viewModel.streamingStatus == .streaming {
           await liveKit.start()
         }
       }
@@ -158,11 +184,20 @@ struct StreamSessionView: View {
     .onChange(of: captureSourceRaw) { newRaw in
       glassesAutoStarted = false
       Task {
+        if liveKit.isActive { await liveKit.stop() }
         if CaptureSource(rawValue: newRaw) == .iPhoneCamera {
           if viewModel.isStreaming { await viewModel.stopSession() }
-          await liveKit.start()
+          if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
+            await liveKit.preparePreview()
+          } else {
+            await liveKit.start()
+          }
         } else {
           await liveKit.stop()
+          if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue,
+             viewModel.streamingStatus == .streaming {
+            await liveKit.preparePreview()
+          }
         }
       }
     }

@@ -17,6 +17,7 @@ struct LiveKitStreamView: View {
   // that LiveKit heals on its own stays silent.
   @State private var reconnectAnnounced = false
   @AppStorage(CaptureSource.defaultsKey) private var captureSourceRaw = CaptureSource.iPhoneCamera.rawValue
+  @AppStorage(VoiceConnectionMode.defaultsKey) private var connectionModeRaw = VoiceConnectionMode.directGemini.rawValue
 
   // Quick glasses/phone source switch on the call screen. Flips the shared
   // capture-source setting; StreamSessionView's onChange swaps the pipeline.
@@ -301,7 +302,12 @@ struct LiveKitStreamView: View {
         Earcons.play(.reconnected)
       }
     }
-    .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+    .onAppear {
+      UIApplication.shared.isIdleTimerDisabled = connectionModeRaw != VoiceConnectionMode.directGemini.rawValue
+    }
+    .onChange(of: connectionModeRaw) { mode in
+      UIApplication.shared.isIdleTimerDisabled = mode != VoiceConnectionMode.directGemini.rawValue
+    }
     .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
   }
 }

@@ -14,7 +14,7 @@ enum GeminiConfig {
 
 
   static var isConfigured: Bool {
-    return apiKey != "YOUR_GEMINI_API_KEY" && !apiKey.isEmpty
+    return !apiKey.isEmpty && !apiKey.hasPrefix("YOUR_")
   }
 
   static var isOpenClawConfigured: Bool {

@@ -58,13 +58,14 @@ struct VisionRootView: View {
   /// `-openSettings` presents Settings at launch, so screens can be captured
   /// on a simulator with no GUI to tap through.
   @State private var showSettings = ProcessInfo.processInfo.arguments.contains("-openSettings")
-  /// Builds ship without a gateway token (it is per-person identity), so an
-  /// install with none configured sees only the sign-in gate. A signed-in but
-  /// not-yet-approved account stays on the gate too: every other endpoint
-  /// answers 401 until the study team approves it.
+  /// The optional legacy gateway still uses its access-code flow. Direct
+  /// Gemini sessions need only a user-provided key, stored in the Keychain.
   @State private var needsAccessCode =
-    (SettingsManager.shared.agentBackend == .cloud && !GeminiConfig.isAgentConfigured)
-    || SettingsManager.shared.accountStatus == "pending"
+    (SettingsManager.shared.voiceConnectionMode == .legacyGateway
+      && SettingsManager.shared.agentBackend == .cloud
+      && !GeminiConfig.isAgentConfigured)
+    || (SettingsManager.shared.voiceConnectionMode == .legacyGateway
+      && SettingsManager.shared.accountStatus == "pending")
 
   var body: some View {
     Group {

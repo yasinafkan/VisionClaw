@@ -1,19 +1,27 @@
 name: iOS device IPA build
 
 on:
+  workflow_dispatch:
   push:
     branches:
+      - "feature/gemini-direct"
       - "fix/gemini-live-82"
       - "main"
   pull_request:
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 45
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Verify Apple Silicon runner
+        run: |
+          uname -m
+          xcodebuild -version
+          test "$(uname -m)" = "arm64"
 
       - name: Create local placeholder secrets
         run: |
@@ -35,12 +43,16 @@ jobs:
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             -derivedDataPath build/DerivedData \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO
 
       - name: Package unsigned IPA
         run: |
           APP="$(find build -type d -name 'CameraAccess.app' -print -quit)"
           test -n "$APP"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
+          lipo -verify_arch arm64 "$APP/$EXECUTABLE"
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/
           cd build
@@ -52,3 +64,21 @@ jobs:
         with:
           name: visionclaw-ios-build
           path: build/VisionClaw-unsigned.ipa
+
+      - name: Run iOS simulator tests
+        run: |
+          xcodebuild test \
+            -project samples/CameraAccess/CameraAccess.xcodeproj \
+            -scheme CameraAccess \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
+            -derivedDataPath build/TestDerivedData \
+            -resultBundlePath build/CameraAccessTests.xcresult \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload simulator test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visionclaw-ios-test-results
+          path: build/CameraAccessTests.xcresult
+          if-no-files-found: ignore

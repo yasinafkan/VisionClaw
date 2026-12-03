@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// Which action-agent backend the app talks to. Both speak the same protocol;
 /// only the endpoint and token differ.
@@ -9,9 +10,23 @@ enum AgentBackend: String, CaseIterable {
   case selfHosted = "Self-hosted"
 }
 
+enum VoiceConnectionMode: String, CaseIterable {
+  case directGemini = "directGemini"
+  case legacyGateway = "legacyGateway"
 
-/// Which realtime model answers. The choice travels to the agent worker as
-/// room-token metadata; the phone never talks to either provider directly.
+  static let defaultsKey = "voiceConnectionMode"
+
+  var label: String {
+    switch self {
+    case .directGemini: return "Direct Gemini"
+    case .legacyGateway: return "Legacy gateway"
+    }
+  }
+}
+
+
+/// Which realtime model answers in the legacy Gateway connection. The choice
+/// travels to the agent worker as room-token metadata.
 // OpenAI is the default engine. The picker renders allCases in declaration
 // order, so listing it first also makes it the left-hand segment.
 enum IntelligenceEngine: String, CaseIterable {
@@ -74,8 +89,46 @@ final class SettingsManager {
   // MARK: - Gemini
 
   var geminiAPIKey: String {
-    get { defaults.string(forKey: Key.geminiAPIKey.rawValue) ?? Secrets.geminiAPIKey }
-    set { defaults.set(newValue, forKey: Key.geminiAPIKey.rawValue) }
+    get {
+      do {
+        if let key = try KeychainSecret.read(account: Key.geminiAPIKey.rawValue) { return key }
+      } catch {
+        NSLog("[Settings] Gemini keychain read failed: %@", error.localizedDescription)
+      }
+
+      let legacyKey = defaults.string(forKey: Key.geminiAPIKey.rawValue) ?? ""
+      if !legacyKey.isEmpty && !legacyKey.hasPrefix("YOUR_") {
+        do {
+          try KeychainSecret.write(legacyKey, account: Key.geminiAPIKey.rawValue)
+          defaults.removeObject(forKey: Key.geminiAPIKey.rawValue)
+        } catch {
+          NSLog("[Settings] Gemini key migration failed: %@", error.localizedDescription)
+        }
+      }
+      return legacyKey
+    }
+    set {
+      do {
+        try KeychainSecret.write(newValue, account: Key.geminiAPIKey.rawValue)
+        defaults.removeObject(forKey: Key.geminiAPIKey.rawValue)
+      } catch {
+        NSLog("[Settings] Gemini keychain write failed: %@", error.localizedDescription)
+      }
+    }
+  }
+
+  func saveGeminiAPIKey(_ key: String) throws {
+    try KeychainSecret.write(key, account: Key.geminiAPIKey.rawValue)
+    defaults.removeObject(forKey: Key.geminiAPIKey.rawValue)
+  }
+
+  var voiceConnectionMode: VoiceConnectionMode {
+    get {
+      guard let raw = defaults.string(forKey: VoiceConnectionMode.defaultsKey),
+            let mode = VoiceConnectionMode(rawValue: raw) else { return .directGemini }
+      return mode
+    }
+    set { defaults.set(newValue.rawValue, forKey: VoiceConnectionMode.defaultsKey) }
   }
 
   var geminiSystemPrompt: String {
@@ -206,6 +259,11 @@ final class SettingsManager {
   // MARK: - Reset
 
   func resetAll() {
+    do {
+      try KeychainSecret.delete(account: Key.geminiAPIKey.rawValue)
+    } catch {
+      NSLog("[Settings] Gemini keychain delete failed: %@", error.localizedDescription)
+    }
     for key in [Key.geminiAPIKey, .geminiSystemPrompt, .agentBackend, .openClawHost, .openClawPort,
                 .openClawHookToken, .openClawGatewayToken, .cloudGatewayURL, .cloudGatewayToken,
                 .accountEmail, .accountStatus,
@@ -214,5 +272,65 @@ final class SettingsManager {
       defaults.removeObject(forKey: key.rawValue)
     }
     defaults.removeObject(forKey: Self.assistiveModeKey)
+    defaults.removeObject(forKey: VoiceConnectionMode.defaultsKey)
+  }
+}
+
+private enum KeychainSecret {
+  static func read(account: String) throws -> String? {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: Bundle.main.bundleIdentifier ?? "VisionClaw",
+      kSecAttrAccount as String: account,
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne,
+    ]
+    var result: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &result)
+    if status == errSecItemNotFound { return nil }
+    guard status == errSecSuccess else {
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+    }
+    guard let data = result as? Data, let value = String(data: data, encoding: .utf8) else {
+      throw NSError(domain: "VisionClaw.Keychain", code: 1)
+    }
+    return value
+  }
+
+  static func write(_ value: String, account: String) throws {
+    let service = Bundle.main.bundleIdentifier ?? "VisionClaw"
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: service,
+      kSecAttrAccount as String: account,
+    ]
+    let data = Data(value.utf8)
+    let attributes: [String: Any] = [
+      kSecValueData as String: data,
+      kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+    ]
+    let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
+    if updateStatus == errSecItemNotFound {
+      var insert = query
+      insert.merge(attributes) { _, new in new }
+      let addStatus = SecItemAdd(insert as CFDictionary, nil)
+      guard addStatus == errSecSuccess else {
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(addStatus))
+      }
+    } else if updateStatus != errSecSuccess {
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(updateStatus))
+    }
+  }
+
+  static func delete(account: String) throws {
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: Bundle.main.bundleIdentifier ?? "VisionClaw",
+      kSecAttrAccount as String: account,
+    ]
+    let status = SecItemDelete(query as CFDictionary)
+    guard status == errSecSuccess || status == errSecItemNotFound else {
+      throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+    }
   }
 }

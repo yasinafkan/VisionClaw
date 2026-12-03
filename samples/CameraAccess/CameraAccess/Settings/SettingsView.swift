@@ -45,13 +45,16 @@ struct SettingsView: View {
   @State private var cloudGatewayToken: String = ""
   @State private var accountEmail: String?
   @State private var showResetConfirmation = false
+  @State private var keychainError: String?
   @State private var gatewayStatus: GatewayStatus = .checking
+  @AppStorage(VoiceConnectionMode.defaultsKey) private var connectionModeRaw = VoiceConnectionMode.directGemini.rawValue
   // Applies immediately rather than on Save: the root view observes the same
   // key and swaps the capture pipeline live.
   @AppStorage(CaptureSource.defaultsKey) private var captureSourceRaw = CaptureSource.iPhoneCamera.rawValue
   @AppStorage(IntelligenceEngine.defaultsKey) private var intelligenceRaw = IntelligenceEngine.openai.rawValue
   @AppStorage(SettingsManager.showCaptionsKey) private var showCaptions = true
   @AppStorage(SettingsManager.assistiveModeKey) private var assistiveMode = false
+  @State private var geminiAPIKey = ""
 
   var body: some View {
     NavigationView {
@@ -67,16 +70,38 @@ struct SettingsView: View {
           .pickerStyle(.segmented)
         }
 
-        Section(header: Text("Intelligence"), footer: Text(intelligenceRaw == IntelligenceEngine.openai.rawValue
-          ? "OpenAI gpt-realtime. Applies to the next call."
-          : "Google Gemini Live. Applies to the next call.")) {
-          Picker("Model", selection: $intelligenceRaw) {
-            ForEach(IntelligenceEngine.allCases, id: \.rawValue) { engine in
-              Text(engine.label).tag(engine.rawValue)
+        Section(header: Text("Voice connection"), footer: Text(
+          connectionModeRaw == VoiceConnectionMode.directGemini.rawValue
+            ? "Direct Gemini sends audio and up to one camera frame per second to Google. “Hey Gemini” uses on-device Turkish speech recognition in the foreground when supported; tap the call button otherwise. An active conversation can continue as background audio."
+            : "Uses the existing Gateway, LiveKit, and agent service.")) {
+          Picker("Connection", selection: $connectionModeRaw) {
+            ForEach(VoiceConnectionMode.allCases, id: \.rawValue) { mode in
+              Text(mode.label).tag(mode.rawValue)
             }
           }
           .pickerStyle(.segmented)
-          Toggle("Show captions", isOn: $showCaptions)
+        }
+
+        if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
+          Section(header: Text("Gemini API"), footer: Text(
+            "The key is stored in iOS Keychain and used only to open a direct Gemini Live WebSocket. For production distribution, Google recommends short-lived ephemeral tokens from a trusted backend.")) {
+            SecureField("Gemini API key", text: $geminiAPIKey)
+              .textInputAutocapitalization(.never)
+              .autocorrectionDisabled()
+            Toggle("Show captions", isOn: $showCaptions)
+          }
+        } else {
+          Section(header: Text("Intelligence"), footer: Text(intelligenceRaw == IntelligenceEngine.openai.rawValue
+            ? "OpenAI gpt-realtime. Applies to the next call."
+            : "Google Gemini Live. Applies to the next call.")) {
+            Picker("Model", selection: $intelligenceRaw) {
+              ForEach(IntelligenceEngine.allCases, id: \.rawValue) { engine in
+                Text(engine.label).tag(engine.rawValue)
+              }
+            }
+            .pickerStyle(.segmented)
+            Toggle("Show captions", isOn: $showCaptions)
+          }
         }
 
         Section(header: Text("Accessibility"), footer: Text(
@@ -87,8 +112,8 @@ struct SettingsView: View {
           Toggle("Assistive mode", isOn: $assistiveMode)
         }
 
-        // Cloud gateway is the only backend now.
-        if true {
+        // The gateway configuration remains available for the legacy mode.
+        if connectionModeRaw == VoiceConnectionMode.legacyGateway.rawValue {
           Section {
             if let accountEmail, !accountEmail.isEmpty {
               HStack {
@@ -162,8 +187,7 @@ struct SettingsView: View {
         }
         ToolbarItem(placement: .navigationBarTrailing) {
           Button("Save") {
-            save()
-            dismiss()
+            if save() { dismiss() }
           }
           .fontWeight(.semibold)
         }
@@ -176,6 +200,13 @@ struct SettingsView: View {
         Button("Cancel", role: .cancel) {}
       } message: {
         Text("This will reset all settings to the values built into the app.")
+      }
+      .alert("Could not save Gemini API key", isPresented: Binding(
+        get: { keychainError != nil },
+        set: { if !$0 { keychainError = nil } })) {
+        Button("OK") { keychainError = nil }
+      } message: {
+        Text(keychainError ?? "Keychain is unavailable.")
       }
       .onAppear {
         loadCurrentValues()
@@ -190,7 +221,10 @@ struct SettingsView: View {
   /// cheapest such route, and distinguishing 401 from a transport failure is
   /// the whole point -- they need opposite fixes.
   private func refreshGatewayStatus() async {
-    
+    guard settings.voiceConnectionMode == .legacyGateway else {
+      gatewayStatus = .notConfigured
+      return
+    }
     gatewayStatus = .checking
     guard GeminiConfig.isAgentConfigured,
           let url = URL(string: "\(GeminiConfig.agentBaseURL)/apps") else {
@@ -219,6 +253,8 @@ struct SettingsView: View {
     cloudGatewayURL = settings.cloudGatewayURL
     cloudGatewayToken = settings.cloudGatewayToken
     accountEmail = settings.accountEmail
+    let currentKey = settings.geminiAPIKey
+    geminiAPIKey = currentKey.hasPrefix("YOUR_") ? "" : currentKey
   }
 
   /// Drops the gateway credential; the sign-in gate returns at next launch.
@@ -231,8 +267,18 @@ struct SettingsView: View {
     gatewayStatus = .notConfigured
   }
 
-  private func save() {
+  private func save() -> Bool {
     settings.cloudGatewayURL = cloudGatewayURL.trimmingCharacters(in: .whitespacesAndNewlines)
     settings.cloudGatewayToken = cloudGatewayToken.trimmingCharacters(in: .whitespacesAndNewlines)
+    let key = geminiAPIKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    if !key.isEmpty {
+      do {
+        try settings.saveGeminiAPIKey(key)
+      } catch {
+        keychainError = error.localizedDescription
+        return false
+      }
+    }
+    return true
   }
 }

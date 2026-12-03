@@ -6,7 +6,7 @@ A real-time AI assistant for Meta Ray-Ban smart glasses. See what you see, hear 
 
 ![Cover](assets/cover.png)
 
-Built on [Meta Wearables DAT SDK](https://github.com/facebook/meta-wearables-dat-ios) (iOS) / [DAT Android SDK](https://github.com/nichochar/openclaw) (Android) + [Gemini Live API](https://ai.google.dev/gemini-api/docs/live) + [OpenClaw](https://github.com/nichochar/openclaw) (optional).
+Built on [Meta Wearables DAT SDK](https://github.com/meta/meta-wearables-dat-ios) (iOS) / [DAT Android SDK](https://github.com/nichochar/openclaw) (Android) + [Gemini Live API](https://ai.google.dev/gemini-api/docs/live) over WebSocket (iOS default) + [OpenClaw](https://github.com/nichochar/openclaw) (optional). The previous Gateway + LiveKit path remains selectable as a legacy connection.
 
 **Supported platforms:** iOS (iPhone) and Android (Pixel, Samsung, etc.)
 
@@ -17,7 +17,7 @@ Built on [Meta Wearables DAT SDK](https://github.com/facebook/meta-wearables-dat
 
 ## What It Does
 
-Put on your glasses, tap the AI button, and talk:
+Put on your glasses and say **“Hey Gemini”** (or tap the call button), then talk:
 
 - **"What am I looking at?"** -- Gemini sees through your glasses camera and describes the scene
 - **"Add milk to my shopping list"** -- delegates to OpenClaw, which adds it via your connected apps
@@ -63,16 +63,25 @@ Gemini Live API (WebSocket)
 
 ---
 
-## The app asks for an access code
+## The legacy connection asks for an access code
 
-The first screen asks for an access code. The code is not something the author issues -- it is a token from **whichever gateway the app points at**, and the gate verifies it against that gateway before unlocking.
+Direct Gemini mode is the default and does not require the VisionClaw Gateway or LiveKit. Select **Legacy gateway** in Settings to use the previous Gateway + LiveKit system; that mode asks for an access code from whichever gateway the app points at.
 
 - The default gateway (`api.visionagents.app`) is a small private pilot instance for a user study, not a public service, so its codes are not handed out.
 - **Self-hosting:** run the gateway in [`gateway/`](gateway/README.md) and set `GATEWAY_TOKENS="<any-secret>:<your-name>"` in its `.env` -- that secret is your access code. Point the app at your gateway either in `Secrets.swift` / `Secrets.kt` (`gatewayBaseUrl`) before building, or at runtime with **"Using your own gateway?"** on the access-code screen.
 - **Voice needs the whole stack:** the gateway only mints room tickets and runs tasks. Calls also need the `agent/` worker running against a [LiveKit Cloud](https://livekit.io) project (free tier works), with the same LiveKit credentials on both the gateway and the worker -- otherwise the app connects and waits on "Waiting for agent" forever.
 - **Ray-Ban Meta glasses** need Developer Mode enabled in the Meta AI app on the phone; without it the glasses link is rejected ("Error opening link").
 
-Details for the gateway, tokens and app connections: [gateway/README.md](gateway/README.md).
+Details for the optional legacy gateway, tokens and app connections: [gateway/README.md](gateway/README.md).
+
+### iOS direct connection, voice activation, and background behavior
+
+- Choose **Direct Gemini** in Settings, enter a Gemini API key, then say **“Hey Gemini”** or tap the call button. The direct iOS client uses the current `gemini-4-live` WebSocket API, streams 16 kHz PCM microphone audio and at most one JPEG camera frame per second, and plays 24 kHz PCM responses through the active audio route. **“Kapan”** ends the call.
+- The Gemini API key is stored in the iOS Keychain and is never required in the repository or GitHub Actions. A client-side key can still be extracted from a running app; Google recommends short-lived ephemeral tokens for production clients, which require a trusted token-minting backend.
+- Standby wake-word detection uses Apple on-device Turkish speech recognition while the app is foregrounded and the device reports that locale support is available. If unavailable, use the call button. No audio or images are sent to Gemini before a session starts. iOS does not provide a supported way for this app to keep an always-on wake-word listener running while suspended or locked; use the in-app button or a Shortcut/Siri command to start a session in that state.
+- Once the user starts a session, the app uses the declared audio background mode so an active audio conversation can continue with the screen locked. Glasses camera frames continue only while iOS and the Meta DAT SDK deliver them; the iPhone camera is not promised to remain available in the background. Reconnection opens a new Gemini session, so conversation context may reset.
+- Direct mode is voice + vision only; Gateway-backed connected-app actions and LiveKit browser sharing remain in the legacy mode.
+- Background audio relies on Apple's documented audio background mode; Meta DAT camera delivery while backgrounded is not guaranteed by the app. See [Apple's background audio guidance](https://developer.apple.com/documentation/avfoundation/configuring-your-app-for-media-playback) and [Meta Wearables documentation](https://wearables.developer.meta.com/docs/develop/).
 
 ### Run the voice stack in GitHub Codespaces
 
@@ -109,13 +118,13 @@ open CameraAccess.xcodeproj
 
 ### 2. Add your secrets
 
-Copy the example file and fill in your values:
+No secrets file is needed for Direct Gemini. To configure the optional legacy Gateway:
 
 ```bash
 cp CameraAccess/Secrets.swift.example CameraAccess/Secrets.swift
 ```
 
-Edit `Secrets.swift` with your [Gemini API key](https://aistudio.google.com/apikey) (required) and optional OpenClaw/WebRTC config.
+Launch the app, open **Settings**, choose **Direct Gemini**, and enter your [Gemini API key](https://aistudio.google.com/apikey). The key is saved to iOS Keychain. `Secrets.swift` is only needed when configuring the optional legacy gateway.
 
 ### 3. Build and run
 
@@ -124,8 +133,8 @@ Select your iPhone as the target device and hit Run (Cmd+R).
 ### 4. Try it out
 
 **Without glasses (iPhone mode):**
-1. Tap **"Start on iPhone"** -- uses your iPhone's back camera
-2. Tap the **AI button** to start a Gemini Live session
+1. The iPhone back-camera preview opens automatically
+2. Say **“Hey Gemini”** or tap the call button to start a Gemini Live session
 3. Talk to the AI -- it can see through your iPhone camera
 
 **With Meta Ray-Ban glasses:**
@@ -142,7 +151,7 @@ First, enable Developer Mode in the Meta AI app:
 
 Then in VisionClaw:
 1. Tap **"Start Streaming"** in the app
-2. Tap the **AI button** for voice + vision conversation
+2. Say **“Hey Gemini”** or tap the call button for a voice + vision conversation
 
 ---
 
@@ -281,6 +290,8 @@ All source code is in `samples/CameraAccess/CameraAccess/`:
 | File | Purpose |
 |------|---------|
 | `Gemini/GeminiConfig.swift` | API keys, model config, system prompt |
+| `Gemini/GeminiLiveSession.swift` | Direct Gemini Live WebSocket, audio/video streaming, and reconnects |
+| `Gemini/WakeWordListener.swift` | Foreground-only on-device Turkish wake phrase recognition |
 | `Gemini/GeminiLiveService.swift` | WebSocket client for Gemini Live API |
 | `Gemini/AudioManager.swift` | Mic capture (PCM 16kHz) + audio playback (PCM 24kHz) |
 | `Gemini/GeminiSessionViewModel.swift` | Session lifecycle, tool call wiring, transcript state |
@@ -358,8 +369,8 @@ For full details, see [`samples/CameraAccess/CameraAccess/WebRTC/README.md`](sam
 ## Requirements
 
 ### iOS
-- iOS 17.0+
-- Xcode 15.0+
+- iOS 17.2+ for Meta Wearables DAT support
+- Xcode 26.4+ for the current Meta Wearables SDK
 - Gemini API key ([get one free](https://aistudio.google.com/apikey))
 - Meta Ray-Ban glasses (optional -- use iPhone mode for testing)
 - OpenClaw on your Mac (optional -- for agentic actions)
@@ -386,7 +397,7 @@ For full details, see [`samples/CameraAccess/CameraAccess/WebRTC/README.md`](sam
 
 ### iOS-specific
 
-**"Gemini API key not configured"** -- Add your API key in Secrets.swift or in the in-app Settings.
+**"Gemini API key not configured"** -- Add your API key in the in-app Settings.
 
 **Echo/feedback in iPhone mode** -- The app mutes the mic while the AI is speaking. If you still hear echo, try turning down the volume.
 

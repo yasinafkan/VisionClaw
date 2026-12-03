@@ -1,0 +1,401 @@
+import AVFoundation
+import CoreImage
+import Darwin
+import Foundation
+import ImageIO
+import UIKit
+
+@MainActor
+final class GeminiLiveSession {
+  var onCaption: ((String, Bool) -> Void)?
+  var onCommandToStop: (() -> Void)?
+  var onReconnecting: ((Bool) -> Void)?
+
+  private let endpoint = URL(string:
+    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
+  private let model = "gemini-4-live"
+  private let audioEngine = AVAudioEngine()
+  private let player = AVAudioPlayerNode()
+  private let ciContext = CIContext()
+  private var socket: URLSessionWebSocketTask?
+  private var receiveTask: Task<Void, Never>?
+  private var reconnectTask: Task<Void, Never>?
+  private var sendTask: Task<Void, Never>?
+  private var inputTapInstalled = false
+  private var playerAttached = false
+  private var wantsSession = false
+  private var setupComplete = false
+  private var connectionGeneration = 0
+  private var lastVideoFrameAt: TimeInterval = 0
+
+  var isConnected: Bool { setupComplete && socket?.state == .running }
+  var isActiveSession: Bool { wantsSession }
+
+  func start() async throws {
+    guard !wantsSession else { return }
+    guard GeminiConfig.isConfigured else {
+      throw NSError(
+        domain: "GeminiLiveSession",
+        code: 1,
+        userInfo: [NSLocalizedDescriptionKey: "Add a Gemini API key in Settings."]
+      )
+    }
+
+    wantsSession = true
+    guard await requestMicrophonePermission(), wantsSession else {
+      wantsSession = false
+      throw NSError(
+        domain: "GeminiLiveSession",
+        code: 5,
+        userInfo: [NSLocalizedDescriptionKey: "Allow microphone access to start a Gemini Live session."]
+      )
+    }
+
+    do {
+      try await connect()
+      try configureAudio()
+      startReceiving()
+    } catch {
+      wantsSession = false
+      setupComplete = false
+      connectionGeneration &+= 1
+      receiveTask?.cancel()
+      receiveTask = nil
+      socket?.cancel(with: .goingAway, reason: nil)
+      socket = nil
+      stopAudio()
+      throw error
+    }
+  }
+
+  func stop() async {
+    wantsSession = false
+    reconnectTask?.cancel()
+    reconnectTask = nil
+    receiveTask?.cancel()
+    receiveTask = nil
+    setupComplete = false
+    connectionGeneration &+= 1
+    sendTask?.cancel()
+    sendTask = nil
+    socket?.cancel(with: .normalClosure, reason: nil)
+    socket = nil
+    stopAudio()
+    onReconnecting?(false)
+  }
+
+  func sendVideoFrame(_ pixelBuffer: CVPixelBuffer, orientation: CGImagePropertyOrientation = .up) {
+    guard isConnected, wantsSession else { return }
+    let now = ProcessInfo.processInfo.systemUptime
+    guard now - lastVideoFrameAt >= 1 else { return }
+    lastVideoFrameAt = now
+
+    let image = CIImage(cvPixelBuffer: pixelBuffer).oriented(orientation)
+    guard let cgImage = ciContext.createCGImage(image, from: image.extent),
+          let jpeg = UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.62) else {
+      NSLog("[Gemini] could not encode a camera frame")
+      return
+    }
+    sendRealtimeInput(["video": [
+      "data": jpeg.base64EncodedString(),
+      "mimeType": "image/jpeg",
+    ]])
+  }
+
+  private func connect() async throws {
+    let apiKey = GeminiConfig.apiKey
+    guard !apiKey.isEmpty,
+          var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
+      throw URLError(.badURL)
+    }
+    components.queryItems = [URLQueryItem(name: "key", value: apiKey)]
+    guard let url = components.url else { throw URLError(.badURL) }
+
+    connectionGeneration &+= 1
+    let generation = connectionGeneration
+    let task = URLSession.shared.webSocketTask(with: url)
+    socket?.cancel(with: .goingAway, reason: nil)
+    socket = task
+    setupComplete = false
+    task.resume()
+    try await task.send(.string(try setupMessage()))
+
+    let firstMessage = try await task.receive()
+    guard case .string(let text) = firstMessage,
+          let data = text.data(using: .utf8),
+          let response = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+          response["setupComplete"] != nil else {
+      throw NSError(
+        domain: "GeminiLiveSession",
+        code: 2,
+        userInfo: [NSLocalizedDescriptionKey: "Gemini did not confirm the Live session setup."]
+      )
+    }
+    guard generation == connectionGeneration, wantsSession else { throw CancellationError() }
+    setupComplete = true
+  }
+
+  private func setupMessage() throws -> String {
+    var instructions = """
+    You are VisionClaw, a concise real-time voice assistant. Speak naturally in Turkish unless the user clearly speaks another language. Use the latest camera image as visual context.
+    """
+    if SettingsManager.shared.assistiveMode {
+      instructions += " Give speech-first answers with clear spatial directions and read visible text accurately."
+    }
+    let setup: [String: Any] = [
+      "setup": [
+        "model": "models/\(model)",
+        "generationConfig": ["responseModalities": ["AUDIO"]],
+        "systemInstruction": ["parts": [["text": instructions]]],
+        "inputAudioTranscription": [:],
+        "outputAudioTranscription": [:],
+      ],
+    ]
+    let data = try JSONSerialization.data(withJSONObject: setup)
+    guard let string = String(data: data, encoding: .utf8) else {
+      throw URLError(.cannotEncodeContentData)
+    }
+    return string
+  }
+
+  private func startReceiving() {
+    guard let socket else { return }
+    receiveTask = Task { [weak self] in
+      guard let self else { return }
+      await self.receiveMessages(from: socket)
+    }
+  }
+
+  private func receiveMessages(from task: URLSessionWebSocketTask) async {
+    while wantsSession, !Task.isCancelled {
+      do {
+        let message = try await task.receive()
+        guard wantsSession, !Task.isCancelled, socket === task else { return }
+        guard case .string(let text) = message,
+              let data = text.data(using: .utf8) else { continue }
+        try handleServerMessage(data)
+      } catch {
+        guard wantsSession, !Task.isCancelled, socket === task else { return }
+        setupComplete = false
+        connectionGeneration &+= 1
+        sendTask?.cancel()
+        sendTask = nil
+        if socket === task { socket = nil }
+        task.cancel(with: .goingAway, reason: nil)
+        NSLog("[Gemini] WebSocket disconnected: %@", error.localizedDescription)
+        await reconnect()
+        return
+      }
+    }
+  }
+
+  private func handleServerMessage(_ data: Data) throws {
+    guard let message = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+      throw NSError(domain: "GeminiLiveSession", code: 3)
+    }
+    guard let content = message["serverContent"] as? [String: Any] else { return }
+
+    if let input = content["inputTranscription"] as? [String: Any],
+       let text = input["text"] as? String {
+      onCaption?(text, false)
+      let normalized = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "tr_TR"))
+      if normalized.split(whereSeparator: { !$0.isLetter }).contains("kapan") {
+        onCommandToStop?()
+      }
+    }
+    if let output = content["outputTranscription"] as? [String: Any],
+       let text = output["text"] as? String {
+      onCaption?(text, true)
+    }
+    guard let parts = (content["modelTurn"] as? [String: Any])?["parts"] as? [[String: Any]] else {
+      return
+    }
+    for part in parts {
+      guard let inline = part["inlineData"] as? [String: Any],
+            let encoded = inline["data"] as? String,
+            let audio = Data(base64Encoded: encoded) else { continue }
+      play(audio)
+    }
+  }
+
+  private func configureAudio() throws {
+    let audioSession = AVAudioSession.sharedInstance()
+    try audioSession.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
+    try audioSession.setActive(true)
+    do {
+      try audioSession.setPreferredIOBufferDuration(0.02)
+    } catch {
+      NSLog("[Gemini] could not set low-latency audio buffer: %@", error.localizedDescription)
+    }
+    if let glassesMic = audioSession.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) {
+      try audioSession.setPreferredInput(glassesMic)
+    } else {
+      try audioSession.overrideOutputAudioPort(.speaker)
+    }
+
+    let input = audioEngine.inputNode
+    do {
+      try input.setVoiceProcessingEnabled(true)
+    } catch {
+      NSLog("[Gemini] echo cancellation unavailable: %@", error.localizedDescription)
+    }
+    let inputFormat = input.outputFormat(forBus: 0)
+    guard inputFormat.sampleRate > 0,
+          let pcmFormat = AVAudioFormat(
+            commonFormat: .pcmFormatInt16,
+            sampleRate: 16_000,
+            channels: 1,
+            interleaved: false),
+          let converter = AVAudioConverter(from: inputFormat, to: pcmFormat) else {
+      throw NSError(domain: "GeminiLiveSession", code: 4,
+                    userInfo: [NSLocalizedDescriptionKey: "Microphone audio format is unavailable."])
+    }
+    audioEngine.attach(player)
+    playerAttached = true
+    audioEngine.connect(player, to: audioEngine.mainMixerNode, format: nil)
+    input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
+      guard let self, let converted = Self.convert(buffer, using: converter, format: pcmFormat) else { return }
+      Task { @MainActor [weak self] in self?.sendAudio(converted) }
+    }
+    inputTapInstalled = true
+    audioEngine.prepare()
+    try audioEngine.start()
+    player.play()
+  }
+
+  nonisolated private static func convert(
+    _ input: AVAudioPCMBuffer,
+    using converter: AVAudioConverter,
+    format: AVAudioFormat
+  ) -> Data? {
+    let capacity = AVAudioFrameCount(Double(input.frameLength) * format.sampleRate / input.format.sampleRate + 1)
+    guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+    var consumed = false
+    var conversionError: NSError?
+    let status = converter.convert(to: output, error: &conversionError) { _, inputStatus in
+      guard !consumed else {
+        inputStatus.pointee = .noDataNow
+        return nil
+      }
+      consumed = true
+      inputStatus.pointee = .haveData
+      return input
+    }
+    guard status != .error, let samples = output.int16ChannelData else {
+      if let conversionError {
+        NSLog("[Gemini] microphone conversion failed: %@", conversionError.localizedDescription)
+      }
+      return nil
+    }
+    return Data(bytes: samples[0], count: Int(output.frameLength) * MemoryLayout<Int16>.size)
+  }
+
+  private func sendAudio(_ audio: Data) {
+    sendRealtimeInput(["audio": [
+      "data": audio.base64EncodedString(),
+      "mimeType": "audio/pcm;rate=16000",
+    ]])
+  }
+
+  private func sendRealtimeInput(_ input: [String: Any]) {
+    guard isConnected, wantsSession else { return }
+    do {
+      let message = try JSONSerialization.data(withJSONObject: ["realtimeInput": input])
+      guard let string = String(data: message, encoding: .utf8) else {
+        throw URLError(.cannotEncodeContentData)
+      }
+      let previousSend = sendTask
+      let generation = connectionGeneration
+      sendTask = Task { [weak self] in
+        await previousSend?.value
+        guard let self, self.connectionGeneration == generation,
+              self.isConnected, let socket = self.socket else { return }
+        do {
+          try await socket.send(.string(string))
+        } catch {
+          NSLog("[Gemini] realtime input send failed: %@", error.localizedDescription)
+        }
+      }
+    } catch {
+      NSLog("[Gemini] could not encode realtime input: %@", error.localizedDescription)
+    }
+  }
+
+  private func play(_ data: Data) {
+    guard let format = AVAudioFormat(
+      commonFormat: .pcmFormatInt16,
+      sampleRate: 24_000,
+      channels: 1,
+      interleaved: false),
+      data.count >= MemoryLayout<Int16>.size else { return }
+    let frameCount = data.count / MemoryLayout<Int16>.size
+    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)),
+          let samples = buffer.int16ChannelData?[0] else { return }
+    buffer.frameLength = AVAudioFrameCount(frameCount)
+    data.withUnsafeBytes { bytes in
+      if let baseAddress = bytes.baseAddress {
+        memcpy(samples, baseAddress, data.count)
+      }
+    }
+    player.scheduleBuffer(buffer)
+  }
+
+  private func reconnect() async {
+    guard wantsSession, reconnectTask == nil else { return }
+    onReconnecting?(true)
+    reconnectTask = Task { [weak self] in
+      guard let self else { return }
+      var delay: UInt64 = 1
+      while self.wantsSession, !Task.isCancelled {
+        do {
+          try await Task.sleep(nanoseconds: delay * 1_000_000_000)
+          try await self.connect()
+          self.onReconnecting?(false)
+          self.reconnectTask = nil
+          self.startReceiving()
+          return
+        } catch {
+          NSLog("[Gemini] reconnect failed: %@", error.localizedDescription)
+          delay = min(delay * 2, 30)
+        }
+      }
+      self.reconnectTask = nil
+    }
+    await reconnectTask?.value
+  }
+
+  private func stopAudio() {
+    if inputTapInstalled {
+      audioEngine.inputNode.removeTap(onBus: 0)
+      inputTapInstalled = false
+    }
+    player.stop()
+    audioEngine.stop()
+    if playerAttached {
+      audioEngine.disconnectNodeOutput(player)
+      audioEngine.detach(player)
+      playerAttached = false
+    }
+    do {
+      try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    } catch {
+      NSLog("[Gemini] audio session deactivation failed: %@", error.localizedDescription)
+    }
+  }
+
+  private func requestMicrophonePermission() async -> Bool {
+    let session = AVAudioSession.sharedInstance()
+    switch session.recordPermission {
+    case .granted:
+      return true
+    case .denied:
+      return false
+    case .undetermined:
+      return await withCheckedContinuation { continuation in
+        session.requestRecordPermission { continuation.resume(returning: $0) }
+      }
+    @unknown default:
+      return false
+    }
+  }
+}

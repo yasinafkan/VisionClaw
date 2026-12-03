@@ -1,13 +1,12 @@
 import AVFoundation
 import Foundation
+import ImageIO
 import LiveKit
 import SwiftUI
 
-/// The entire voice+vision client, post-migration: join a LiveKit room, publish
-/// mic and camera, subscribe to the agent's audio. Everything the direct
-/// connection hand-rolled -- echo cancellation, interruption, turn-taking,
-/// reconnection -- lives in WebRTC and the server-side agent now. What remains
-/// on the phone is a room ticket and two track toggles.
+/// Coordinates the camera preview and voice transport. Direct Gemini is the
+/// default; the existing Gateway + LiveKit transport remains available as an
+/// alternate connection mode.
 @MainActor
 final class LiveKitSession: NSObject, ObservableObject {
   enum State: Equatable {
@@ -55,6 +54,10 @@ final class LiveKitSession: NSObject, ObservableObject {
 
   @Published private(set) var caption: Caption?
   private var captionClearTask: Task<Void, Never>?
+  private let geminiSession = GeminiLiveSession()
+  private let wakeWordListener = WakeWordListener()
+  private let geminiFrameRenderer = GeminiVideoFrameRenderer()
+  private var appIsForeground = false
 
   /// A typed card from the agent's show_card tool (vc.ui topic). One card at a
   /// time; the same uuid replaces content in place; dismissal sticks until the
@@ -98,6 +101,7 @@ final class LiveKitSession: NSObject, ObservableObject {
   /// Camera-only preview while no call is active. The camera IS this app;
   /// hanging up stops the listening, not the seeing.
   @Published private(set) var previewTrack: LocalVideoTrack?
+  private var previewSource: CaptureSource?
 
   // suspendLocalVideoTracksInBackground defaults to true, and Room's
   // appDidEnterBackground suspends every local video publication whose source
@@ -123,6 +127,22 @@ final class LiveKitSession: NSObject, ObservableObject {
     // route (the "deafness" bug). start() then picks per capture source, since
     // phone mode has no Bluetooth route to yield to.
     AudioManager.shared.isSpeakerOutputPreferred = false
+    geminiSession.onCaption = { [weak self] text, isAgent in
+      self?.showCaption(text, isAgent: isAgent)
+      self?.agentStatus = isAgent ? .speaking : .listening
+    }
+    geminiSession.onCommandToStop = { [weak self] in
+      Task { @MainActor in await self?.stop() }
+    }
+    geminiSession.onReconnecting = { [weak self] reconnecting in
+      self?.isReconnecting = reconnecting
+    }
+    geminiFrameRenderer.onFrame = { [weak self] pixelBuffer, orientation in
+      Task { @MainActor [weak self] in
+        guard let self, self.frozenFrame == nil, self.state == .connected else { return }
+        self.geminiSession.sendVideoFrame(pixelBuffer, orientation: orientation)
+      }
+    }
   }
 
   var isActive: Bool { state == .connected || state == .connecting }
@@ -171,7 +191,7 @@ final class LiveKitSession: NSObject, ObservableObject {
   func freeze() async {
     guard frozenFrame == nil, let image = frameGrabber.latestImage() else { return }
     frozenFrame = image
-    if state == .connected {
+    if state == .connected && !geminiSession.isActiveSession {
       if let pub = room.localParticipant.localVideoTracks.first {
         try? await pub.mute()
       }
@@ -181,7 +201,7 @@ final class LiveKitSession: NSObject, ObservableObject {
   func unfreeze() async {
     guard frozenFrame != nil else { return }
     frozenFrame = nil
-    if state == .connected {
+    if state == .connected && !geminiSession.isActiveSession {
       if let pub = room.localParticipant.localVideoTracks.first {
         try? await pub.unmute()
       }
@@ -243,6 +263,7 @@ final class LiveKitSession: NSObject, ObservableObject {
     do {
       try await track.start()
       previewTrack = track
+      previewSource = SettingsManager.shared.captureSource
       attachGrabber(to: track)
     } catch {
       NSLog("[LiveKit] preview camera unavailable: %@", error.localizedDescription)
@@ -257,6 +278,7 @@ final class LiveKitSession: NSObject, ObservableObject {
     var capturer: BufferCapturer?
     var sawFrame = false
     var lastFrameAt: CFAbsoluteTime = 0
+    var lastDirectFrameAt: CFAbsoluteTime = 0
   }
 
   /// Flips on the first glasses frame; the call screen shows its waiting
@@ -289,7 +311,15 @@ final class LiveKitSession: NSObject, ObservableObject {
   /// pinned frame.
   nonisolated func pushGlassesFrame(_ pixelBuffer: CVPixelBuffer) {
     glassesCapturerBox.capturer?.capture(pixelBuffer)
-    glassesCapturerBox.lastFrameAt = CFAbsoluteTimeGetCurrent()
+    let now = CFAbsoluteTimeGetCurrent()
+    glassesCapturerBox.lastFrameAt = now
+    if now - glassesCapturerBox.lastDirectFrameAt >= 1 {
+      glassesCapturerBox.lastDirectFrameAt = now
+      Task { @MainActor in
+        guard self.state == .connected, self.frozenFrame == nil else { return }
+        self.geminiSession.sendVideoFrame(pixelBuffer)
+      }
+    }
     if !glassesCapturerBox.sawFrame {
       glassesCapturerBox.sawFrame = true
       Task { @MainActor in
@@ -306,12 +336,90 @@ final class LiveKitSession: NSObject, ObservableObject {
   private func stopPreview() async {
     if let track = previewTrack {
       previewTrack = nil
+      previewSource = nil
+      attachGrabber(to: nil)
       try? await track.stop()
+    }
+  }
+
+  func preparePreview() async {
+    if previewSource != SettingsManager.shared.captureSource {
+      await stopPreview()
+    }
+    await startPreview()
+  }
+
+  func updateWakeWordListening(isForeground: Bool) {
+    appIsForeground = isForeground
+    refreshWakeWordListening()
+  }
+
+  private func refreshWakeWordListening() {
+    guard appIsForeground,
+          SettingsManager.shared.voiceConnectionMode == .directGemini,
+          !isActive else {
+      wakeWordListener.stop()
+      return
+    }
+    wakeWordListener.start { [weak self] in
+      Task { @MainActor in await self?.start() }
+    }
+  }
+
+  private func startGeminiDirect() async {
+    guard state == .disconnected || isFailed else { return }
+    guard GeminiConfig.isConfigured else {
+      state = .failed("Add a Gemini API key in Settings.")
+      refreshWakeWordListening()
+      return
+    }
+
+    startGeneration &+= 1
+    let generation = startGeneration
+    wakeWordListener.stop()
+    usingGlassesSource = SettingsManager.shared.captureSource == .glasses
+    state = .connecting
+    await preparePreview()
+    guard generation == startGeneration else { return }
+    if let previewTrack {
+      attachGrabber(to: previewTrack)
+      if !usingGlassesSource { previewTrack.add(videoRenderer: geminiFrameRenderer) }
+    }
+
+    do {
+      try await geminiSession.start()
+      guard generation == startGeneration else {
+        await geminiSession.stop()
+        state = .disconnected
+        refreshWakeWordListening()
+        return
+      }
+      state = .connected
+      agentStatus = .listening
+      if usingGlassesSource {
+        videoEstablishing = !hasGlassesFrame
+        callConnectedAt = CFAbsoluteTimeGetCurrent()
+        startGlassesFrameMonitor()
+      }
+    } catch {
+      if generation != startGeneration {
+        await geminiSession.stop()
+        return
+      }
+      state = .failed(error.localizedDescription)
+      agentStatus = .none
+      await geminiSession.stop()
+      refreshWakeWordListening()
     }
   }
 
   func start() async {
     guard state == .disconnected || isFailed else { return }
+    if SettingsManager.shared.voiceConnectionMode == .directGemini {
+      await startGeminiDirect()
+      return
+    }
+    wakeWordListener.stop()
     guard GeminiConfig.isAgentConfigured else {
       state = .failed("Gateway not configured. Check Settings.")
       return
@@ -529,7 +637,12 @@ final class LiveKitSession: NSObject, ObservableObject {
     // Invalidate any start() still waiting on the network so it cannot publish
     // into, or resurrect, the session we are tearing down here.
     startGeneration &+= 1
-    await room.disconnect()
+    if geminiSession.isActiveSession {
+      await geminiSession.stop()
+      previewTrack?.remove(videoRenderer: geminiFrameRenderer)
+    } else {
+      await room.disconnect()
+    }
     localVideoTrack = nil
     pendingGlassesTrack = nil
     state = failure.map { .failed($0) } ?? .disconnected
@@ -547,7 +660,8 @@ final class LiveKitSession: NSObject, ObservableObject {
     hasGlassesFrame = false
     glassesFrameStale = false
     videoEstablishing = false
-    await startPreview()
+    await preparePreview()
+    refreshWakeWordListening()
   }
 
   // MARK: - Captions (transcription text streams)
@@ -685,6 +799,41 @@ final class LiveKitSession: NSObject, ObservableObject {
   }
 }
 
+
+private final class GeminiVideoFrameRenderer: VideoRenderer {
+  private let lock = NSLock()
+  private var lastFrameAt: CFAbsoluteTime = 0
+  var onFrame: ((CVPixelBuffer, CGImagePropertyOrientation) -> Void)?
+
+  var isAdaptiveStreamEnabled: Bool { false }
+  var adaptiveStreamSize: CGSize { .zero }
+
+  func set(size: CGSize) {}
+
+  func render(frame: VideoFrame) {
+    lock.lock()
+    let now = CFAbsoluteTimeGetCurrent()
+    guard now - lastFrameAt >= 1 else {
+      lock.unlock()
+      return
+    }
+    lastFrameAt = now
+    lock.unlock()
+    guard let pixelBuffer = frame.toCVPixelBuffer() else { return }
+    let orientation: CGImagePropertyOrientation
+    switch frame.rotation {
+    case ._90: orientation = .right
+    case ._180: orientation = .down
+    case ._270: orientation = .left
+    default: orientation = .up
+    }
+    onFrame?(pixelBuffer, orientation)
+  }
+
+  func render(frame: VideoFrame, captureDevice: AVCaptureDevice?, captureOptions: VideoCaptureOptions?) {
+    render(frame: frame)
+  }
+}
 
 // Room events arrive on SDK threads; each handler hops to the main actor and
 // re-derives agent status from the room, so ordering races collapse into

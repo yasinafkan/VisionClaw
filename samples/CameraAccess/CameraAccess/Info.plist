@@ -87,6 +87,8 @@
 	<string>This app uses the camera for iPhone testing mode, allowing you to test the AI assistant pipeline without glasses.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>This app uses the microphone to have voice conversations with the AI assistant while streaming from your glasses.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>On-device Turkish speech recognition listens for the local “Hey Gemini” wake phrase while VisionClaw is open. Audio is not sent to Gemini until a session starts.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>This app needs access to save photos captured from your glasses.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>
