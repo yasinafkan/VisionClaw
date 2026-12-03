@@ -76,9 +76,8 @@ class ViewModelIntegrationTests: XCTestCase {
       switch GeminiLiveSession.convert(input, using: converter, format: outputFormat) {
       case .success(let audio):
         return audio
-      case .failure(let message):
-        throw NSError(domain: "CameraAccessTests", code: 2,
-                      userInfo: [NSLocalizedDescriptionKey: message])
+      case .failure(let error):
+        throw error
       }
     }
 

@@ -13,6 +13,11 @@ private enum GeminiLiveSessionError: LocalizedError {
   }
 }
 
+struct AudioConversionError: LocalizedError {
+  let message: String
+  var errorDescription: String? { message }
+}
+
 private final class AudioDropReporter: @unchecked Sendable {
   private let lock = NSLock()
   private var pendingCount = 0
@@ -429,20 +434,20 @@ final class GeminiLiveSession {
     _ input: AVAudioPCMBuffer,
     using converter: AVAudioConverter,
     format: AVAudioFormat
-  ) -> Result<Data, String> {
+  ) -> Result<Data, AudioConversionError> {
     guard input.frameLength > 0,
           input.format.sampleRate.isFinite, input.format.sampleRate > 0,
           format.sampleRate.isFinite, format.sampleRate > 0 else {
-      return .failure("Invalid microphone buffer format or frame count.")
+      return .failure(AudioConversionError(message: "Invalid microphone buffer format or frame count."))
     }
     let requiredCapacity = Double(input.frameLength) * format.sampleRate / input.format.sampleRate + 1
     guard requiredCapacity.isFinite, requiredCapacity > 0,
           requiredCapacity <= Double(AVAudioFrameCount.max) else {
-      return .failure("Microphone buffer exceeds the supported frame capacity.")
+      return .failure(AudioConversionError(message: "Microphone buffer exceeds the supported frame capacity."))
     }
     let capacity = AVAudioFrameCount(requiredCapacity)
     guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
-      return .failure("Could not allocate the converted microphone buffer.")
+      return .failure(AudioConversionError(message: "Could not allocate the converted microphone buffer."))
     }
     var consumed = false
     var conversionError: NSError?
@@ -458,7 +463,9 @@ final class GeminiLiveSession {
       guard status != .error, output.frameLength > 0,
           output.frameLength <= output.frameCapacity,
           let samples = output.int16ChannelData else {
-        return .failure(conversionError?.localizedDescription ?? "Audio converter produced no valid PCM frames.")
+        return .failure(AudioConversionError(
+          message: conversionError?.localizedDescription ?? "Audio converter produced no valid PCM frames."
+        ))
     }
       let byteCount = Int(output.frameLength) * MemoryLayout<Int16>.size
       return .success(Data(bytes: samples[0], count: byteCount))
