@@ -15,9 +15,16 @@ private enum GeminiLiveSessionError: LocalizedError {
 
 @MainActor
 final class GeminiLiveSession {
+  struct AudioDiagnostics: Equatable {
+    var microphoneLevel: Float = 0
+    var sentPackets = 0
+    var receivedPackets = 0
+  }
+
   var onCaption: ((String, Bool) -> Void)?
   var onCommandToStop: (() -> Void)?
   var onReconnecting: ((Bool) -> Void)?
+  var onAudioDiagnostics: ((AudioDiagnostics) -> Void)?
 
   private let endpoint = URL(string:
     "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
@@ -35,6 +42,8 @@ final class GeminiLiveSession {
   private var setupComplete = false
   private var connectionGeneration = 0
   private var lastVideoFrameAt: TimeInterval = 0
+  private var lastMicrophoneLevelUpdateAt: TimeInterval = 0
+  private var audioDiagnostics = AudioDiagnostics()
 
   var isConnected: Bool { setupComplete && socket?.state == .running }
   var isActiveSession: Bool { wantsSession }
@@ -50,6 +59,8 @@ final class GeminiLiveSession {
     }
 
     wantsSession = true
+    audioDiagnostics = AudioDiagnostics()
+    onAudioDiagnostics?(audioDiagnostics)
     guard await requestMicrophonePermission(), wantsSession else {
       wantsSession = false
       throw NSError(
@@ -186,6 +197,7 @@ final class GeminiLiveSession {
       "setup": [
         "model": "models/\(model)",
         "generationConfig": ["responseModalities": ["AUDIO"]],
+        "realtimeInputConfig": ["automaticActivityDetection": ["disabled": false]],
         "systemInstruction": ["parts": [["text": instructions]]],
         "inputAudioTranscription": [:],
         "outputAudioTranscription": [:],
@@ -211,8 +223,15 @@ final class GeminiLiveSession {
       do {
         let message = try await task.receive()
         guard wantsSession, !Task.isCancelled, socket === task else { return }
-        guard case .string(let text) = message,
-              let data = text.data(using: .utf8) else { continue }
+        let data: Data
+        switch message {
+        case .string(let text):
+          data = Data(text.utf8)
+        case .data(let payload):
+          data = payload
+        @unknown default:
+          continue
+        }
         try handleServerMessage(data)
       } catch {
         guard wantsSession, !Task.isCancelled, socket === task else { return }
@@ -252,9 +271,14 @@ final class GeminiLiveSession {
     }
     for part in parts {
       guard let inline = part["inlineData"] as? [String: Any],
-            let encoded = inline["data"] as? String,
-            let audio = Data(base64Encoded: encoded) else { continue }
-      play(audio)
+        let encoded = inline["data"] as? String,
+        let audio = Data(base64Encoded: encoded) else { continue }
+      let mimeType = inline["mimeType"] as? String ?? "audio/pcm;rate=24000"
+      guard mimeType.hasPrefix("audio/pcm"),
+        let sampleRate = Self.audioSampleRate(from: mimeType),
+        play(audio, sampleRate: sampleRate) else { continue }
+      audioDiagnostics.receivedPackets += 1
+      onAudioDiagnostics?(audioDiagnostics)
     }
   }
 
@@ -321,7 +345,8 @@ final class GeminiLiveSession {
       inputStatus.pointee = .haveData
       return input
     }
-    guard status != .error, let samples = output.int16ChannelData else {
+        guard status != .error, output.frameLength > 0,
+          let samples = output.int16ChannelData else {
       if let conversionError {
         NSLog("[Gemini] microphone conversion failed: %@", conversionError.localizedDescription)
       }
@@ -331,6 +356,12 @@ final class GeminiLiveSession {
   }
 
   private func sendAudio(_ audio: Data) {
+    let now = ProcessInfo.processInfo.systemUptime
+    if now - lastMicrophoneLevelUpdateAt >= 0.1 {
+      lastMicrophoneLevelUpdateAt = now
+      audioDiagnostics.microphoneLevel = Self.rmsLevel(audio)
+      onAudioDiagnostics?(audioDiagnostics)
+    }
     sendRealtimeInput(["audio": [
       "data": audio.base64EncodedString(),
       "mimeType": "audio/pcm;rate=16000",
@@ -346,12 +377,17 @@ final class GeminiLiveSession {
       }
       let previousSend = sendTask
       let generation = connectionGeneration
+      let isAudioPacket = input["audio"] != nil
       sendTask = Task { [weak self] in
         await previousSend?.value
         guard let self, self.connectionGeneration == generation,
               self.isConnected, let socket = self.socket else { return }
         do {
           try await socket.send(.string(string))
+          if isAudioPacket {
+            self.audioDiagnostics.sentPackets += 1
+            self.onAudioDiagnostics?(self.audioDiagnostics)
+          }
         } catch {
           NSLog("[Gemini] realtime input send failed: %@", self.safeErrorDescription(error.localizedDescription))
         }
@@ -361,16 +397,17 @@ final class GeminiLiveSession {
     }
   }
 
-  private func play(_ data: Data) {
+  private func play(_ data: Data, sampleRate: Double) -> Bool {
     guard let format = AVAudioFormat(
       commonFormat: .pcmFormatInt16,
-      sampleRate: 24_000,
+      sampleRate: sampleRate,
       channels: 1,
       interleaved: false),
-      data.count >= MemoryLayout<Int16>.size else { return }
+      data.count >= MemoryLayout<Int16>.size,
+      data.count.isMultiple(of: MemoryLayout<Int16>.size) else { return false }
     let frameCount = data.count / MemoryLayout<Int16>.size
     guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)),
-          let samples = buffer.int16ChannelData?[0] else { return }
+          let samples = buffer.int16ChannelData?[0] else { return false }
     buffer.frameLength = AVAudioFrameCount(frameCount)
     data.withUnsafeBytes { bytes in
       if let baseAddress = bytes.baseAddress {
@@ -378,6 +415,27 @@ final class GeminiLiveSession {
       }
     }
     player.scheduleBuffer(buffer)
+    return true
+  }
+
+  nonisolated private static func audioSampleRate(from mimeType: String) -> Double? {
+    guard let rate = mimeType.split(separator: ";").first(where: { $0.hasPrefix("rate=") }),
+          let sampleRate = Double(rate.dropFirst("rate=".count)), sampleRate > 0 else {
+      return 24_000
+    }
+    return sampleRate
+  }
+
+  nonisolated private static func rmsLevel(_ audio: Data) -> Float {
+    audio.withUnsafeBytes { bytes in
+      let samples = bytes.bindMemory(to: Int16.self)
+      guard !samples.isEmpty else { return 0 }
+      let squaredSum = samples.reduce(0.0) { total, sample in
+        let normalized = Double(sample) / Double(Int16.max)
+        return total + normalized * normalized
+      }
+      return Float(min(1, sqrt(squaredSum / Double(samples.count))))
+    }
   }
 
   private func reconnect() async {

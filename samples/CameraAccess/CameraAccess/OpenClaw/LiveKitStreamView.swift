@@ -147,11 +147,14 @@ struct LiveKitStreamView: View {
       // difference visible -- stuck on "Waiting for agent" means the backend
       // is down, not that the model is ignoring you.
       if session.state == .connected && session.agentStatus != .none {
-        VStack {
+        VStack(spacing: 8) {
           AgentStatusPill(status: session.agentStatus)
-            .padding(.top, 60)
+          if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
+            GeminiAudioDiagnosticsView(diagnostics: session.geminiAudioDiagnostics)
+          }
           Spacer()
         }
+        .padding(.top, 60)
         .animation(.easeInOut(duration: 0.2), value: session.agentStatus)
       }
 
@@ -477,6 +480,32 @@ struct AgentStatusPill: View {
     .background(.black.opacity(0.45), in: Capsule())
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(Text(label))
+  }
+}
+
+private struct GeminiAudioDiagnosticsView: View {
+  let diagnostics: GeminiLiveSession.AudioDiagnostics
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      HStack(spacing: 8) {
+        Text("Mic \(Int(diagnostics.microphoneLevel * 100))%")
+        ProgressView(value: Double(diagnostics.microphoneLevel))
+          .tint(.green)
+          .frame(width: 56)
+      }
+      Text("Sent \(diagnostics.sentPackets)  Received \(diagnostics.receivedPackets)")
+    }
+    .font(.system(size: 11, weight: .medium, design: .monospaced))
+    .foregroundStyle(.white)
+    .padding(.horizontal, 10)
+    .padding(.vertical, 7)
+    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(
+      "Microphone level \(Int(diagnostics.microphoneLevel * 100)) percent. " +
+        "Sent \(diagnostics.sentPackets) audio packets. Received \(diagnostics.receivedPackets) audio packets."
+    )
   }
 }
 
