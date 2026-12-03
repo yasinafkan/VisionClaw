@@ -63,7 +63,7 @@ final class WakeWordListener {
   private func startAfterPermissions() async {
     guard isStarting else { return }
     let audioSession = AVAudioSession.sharedInstance()
-    guard audioSession.recordPermission == .granted else {
+    if audioSession.recordPermission != .granted {
       let granted = await withCheckedContinuation { continuation in
         audioSession.requestRecordPermission { continuation.resume(returning: $0) }
       }
