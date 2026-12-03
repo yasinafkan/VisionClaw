@@ -6,6 +6,7 @@
  * LICENSE file in the root directory of this source tree.
  */
 
+import AVFoundation
 import Foundation
 import MWDATCore
 import MWDATMockDevice
@@ -47,6 +48,45 @@ class ViewModelIntegrationTests: XCTestCase {
   }
 
   // MARK: - Video Streaming Flow Tests
+
+  func testGeminiAudioConversionOwnsPCMOutputAfterSourceBufferLifetime() throws {
+    func convertAudio() throws -> Data {
+      guard let inputFormat = AVAudioFormat(
+        commonFormat: .pcmFormatFloat32,
+        sampleRate: 48_000,
+        channels: 1,
+        interleaved: false),
+        let outputFormat = AVAudioFormat(
+          commonFormat: .pcmFormatInt16,
+          sampleRate: 16_000,
+          channels: 1,
+          interleaved: false),
+        let input = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: 4_800),
+        let converter = AVAudioConverter(from: inputFormat, to: outputFormat),
+        let samples = input.floatChannelData?[0] else {
+        throw NSError(domain: "CameraAccessTests", code: 1,
+                      userInfo: [NSLocalizedDescriptionKey: "Could not create PCM test buffers."])
+      }
+
+      input.frameLength = 4_800
+      for index in 0..<Int(input.frameLength) {
+        samples[index] = 0.25 * sin(Float(index) * 2 * .pi * 440 / 48_000)
+      }
+
+      switch GeminiLiveSession.convert(input, using: converter, format: outputFormat) {
+      case .success(let audio):
+        return audio
+      case .failure(let message):
+        throw NSError(domain: "CameraAccessTests", code: 2,
+                      userInfo: [NSLocalizedDescriptionKey: message])
+      }
+    }
+
+    let audio = try convertAudio()
+    XCTAssertGreaterThan(audio.count, 2_000)
+    XCTAssertEqual(audio.count % MemoryLayout<Int16>.size, 0)
+    XCTAssertNotEqual(audio, Data(repeating: 0, count: audio.count))
+  }
 
   func testVideoStreamingFlow() async throws {
     guard let camera = cameraKit else {

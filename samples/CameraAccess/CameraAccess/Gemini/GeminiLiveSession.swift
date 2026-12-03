@@ -19,6 +19,18 @@ final class GeminiLiveSession {
     var microphoneLevel: Float = 0
     var sentPackets = 0
     var receivedPackets = 0
+    var droppedPackets = 0
+    var lastError: String?
+  }
+
+  private struct OutgoingMessage {
+    let payload: String
+    let isAudio: Bool
+  }
+
+  private enum AudioCaptureEvent {
+    case audio(Data)
+    case failure(String)
   }
 
   var onCaption: ((String, Bool) -> Void)?
@@ -27,7 +39,7 @@ final class GeminiLiveSession {
   var onAudioDiagnostics: ((AudioDiagnostics) -> Void)?
 
   private let endpoint = URL(string:
-    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
+    "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
   private let model = "gemini-4-live"
   private let audioEngine = AVAudioEngine()
   private let player = AVAudioPlayerNode()
@@ -35,7 +47,10 @@ final class GeminiLiveSession {
   private var socket: URLSessionWebSocketTask?
   private var receiveTask: Task<Void, Never>?
   private var reconnectTask: Task<Void, Never>?
-  private var sendTask: Task<Void, Never>?
+  private var sendQueueTask: Task<Void, Never>?
+  private var sendQueueContinuation: AsyncStream<OutgoingMessage>.Continuation?
+  private var audioCaptureTask: Task<Void, Never>?
+  private var audioCaptureContinuation: AsyncStream<AudioCaptureEvent>.Continuation?
   private var inputTapInstalled = false
   private var playerAttached = false
   private var wantsSession = false
@@ -43,6 +58,7 @@ final class GeminiLiveSession {
   private var connectionGeneration = 0
   private var lastVideoFrameAt: TimeInterval = 0
   private var lastMicrophoneLevelUpdateAt: TimeInterval = 0
+  private var lastDiagnosticsUpdateAt: TimeInterval = 0
   private var audioDiagnostics = AudioDiagnostics()
 
   var isConnected: Bool { setupComplete && socket?.state == .running }
@@ -80,6 +96,7 @@ final class GeminiLiveSession {
       connectionGeneration &+= 1
       receiveTask?.cancel()
       receiveTask = nil
+      stopOutgoingWorker()
       socket?.cancel(with: .goingAway, reason: nil)
       socket = nil
       stopAudio()
@@ -95,8 +112,7 @@ final class GeminiLiveSession {
     receiveTask = nil
     setupComplete = false
     connectionGeneration &+= 1
-    sendTask?.cancel()
-    sendTask = nil
+    stopOutgoingWorker()
     socket?.cancel(with: .normalClosure, reason: nil)
     socket = nil
     stopAudio()
@@ -123,7 +139,7 @@ final class GeminiLiveSession {
 
   private func connect() async throws {
     let apiKey = GeminiConfig.apiKey
-    guard !apiKey.isEmpty,
+    guard !apiKey.isEmpty, let endpoint,
           var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else {
       throw URLError(.badURL)
     }
@@ -178,6 +194,37 @@ final class GeminiLiveSession {
     }
     guard generation == connectionGeneration, wantsSession else { throw CancellationError() }
     setupComplete = true
+    startOutgoingWorker(for: task)
+  }
+
+  private func startOutgoingWorker(for task: URLSessionWebSocketTask) {
+    stopOutgoingWorker()
+    let (stream, continuation) = AsyncStream<OutgoingMessage>.makeStream(
+      bufferingPolicy: .bufferingOldest(8)
+    )
+    sendQueueContinuation = continuation
+    sendQueueTask = Task { [weak self] in
+      for await message in stream {
+        guard let self, self.wantsSession, self.socket === task,
+              self.isConnected, !Task.isCancelled else { continue }
+        do {
+          try await task.send(.string(message.payload))
+          if message.isAudio {
+            self.audioDiagnostics.sentPackets += 1
+            self.publishAudioDiagnostics()
+          }
+        } catch {
+          self.reportAudioError("WebSocket audio send failed: \(self.safeErrorDescription(error.localizedDescription))")
+        }
+      }
+    }
+  }
+
+  private func stopOutgoingWorker() {
+    sendQueueContinuation?.finish()
+    sendQueueContinuation = nil
+    sendQueueTask?.cancel()
+    sendQueueTask = nil
   }
 
   private func safeErrorDescription(_ description: String) -> String {
@@ -237,11 +284,10 @@ final class GeminiLiveSession {
         guard wantsSession, !Task.isCancelled, socket === task else { return }
         setupComplete = false
         connectionGeneration &+= 1
-        sendTask?.cancel()
-        sendTask = nil
+        stopOutgoingWorker()
         if socket === task { socket = nil }
         task.cancel(with: .goingAway, reason: nil)
-        NSLog("[Gemini] WebSocket disconnected: %@", safeErrorDescription(error.localizedDescription))
+        reportAudioError("Gemini WebSocket receive failed: \(safeErrorDescription(error.localizedDescription))")
         await reconnect()
         return
       }
@@ -278,7 +324,7 @@ final class GeminiLiveSession {
         let sampleRate = Self.audioSampleRate(from: mimeType),
         play(audio, sampleRate: sampleRate) else { continue }
       audioDiagnostics.receivedPackets += 1
-      onAudioDiagnostics?(audioDiagnostics)
+      publishAudioDiagnostics()
     }
   }
 
@@ -317,9 +363,34 @@ final class GeminiLiveSession {
     audioEngine.attach(player)
     playerAttached = true
     audioEngine.connect(player, to: audioEngine.mainMixerNode, format: nil)
+    let (captureStream, captureContinuation) = AsyncStream<AudioCaptureEvent>.makeStream(
+      bufferingPolicy: .bufferingOldest(8)
+    )
+    audioCaptureContinuation = captureContinuation
+    audioCaptureTask = Task { [weak self] in
+      for await event in captureStream {
+        guard let self, self.wantsSession else { continue }
+        switch event {
+        case .audio(let audio):
+          self.sendAudio(audio)
+        case .failure(let message):
+          self.reportAudioError("Microphone conversion failed: \(message)")
+        }
+      }
+    }
     input.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-      guard let self, let converted = Self.convert(buffer, using: converter, format: pcmFormat) else { return }
-      Task { @MainActor [weak self] in self?.sendAudio(converted) }
+      switch Self.convert(buffer, using: converter, format: pcmFormat) {
+      case .success(let audio):
+        if case .dropped = captureContinuation.yield(.audio(audio)) {
+          Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.audioDiagnostics.droppedPackets += 1
+            self.reportAudioError("Microphone processing queue is full; audio frames are being dropped.")
+          }
+        }
+      case .failure(let error):
+        _ = captureContinuation.yield(.failure(error))
+      }
     }
     inputTapInstalled = true
     audioEngine.prepare()
@@ -327,13 +398,25 @@ final class GeminiLiveSession {
     player.play()
   }
 
-  nonisolated private static func convert(
+  nonisolated static func convert(
     _ input: AVAudioPCMBuffer,
     using converter: AVAudioConverter,
     format: AVAudioFormat
-  ) -> Data? {
-    let capacity = AVAudioFrameCount(Double(input.frameLength) * format.sampleRate / input.format.sampleRate + 1)
-    guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+  ) -> Result<Data, String> {
+    guard input.frameLength > 0,
+          input.format.sampleRate.isFinite, input.format.sampleRate > 0,
+          format.sampleRate.isFinite, format.sampleRate > 0 else {
+      return .failure("Invalid microphone buffer format or frame count.")
+    }
+    let requiredCapacity = Double(input.frameLength) * format.sampleRate / input.format.sampleRate + 1
+    guard requiredCapacity.isFinite, requiredCapacity > 0,
+          requiredCapacity <= Double(AVAudioFrameCount.max) else {
+      return .failure("Microphone buffer exceeds the supported frame capacity.")
+    }
+    let capacity = AVAudioFrameCount(requiredCapacity)
+    guard let output = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else {
+      return .failure("Could not allocate the converted microphone buffer.")
+    }
     var consumed = false
     var conversionError: NSError?
     let status = converter.convert(to: output, error: &conversionError) { _, inputStatus in
@@ -345,14 +428,13 @@ final class GeminiLiveSession {
       inputStatus.pointee = .haveData
       return input
     }
-        guard status != .error, output.frameLength > 0,
+      guard status != .error, output.frameLength > 0,
+          output.frameLength <= output.frameCapacity,
           let samples = output.int16ChannelData else {
-      if let conversionError {
-        NSLog("[Gemini] microphone conversion failed: %@", conversionError.localizedDescription)
-      }
-      return nil
+        return .failure(conversionError?.localizedDescription ?? "Audio converter produced no valid PCM frames.")
     }
-    return Data(bytes: samples[0], count: Int(output.frameLength) * MemoryLayout<Int16>.size)
+      let byteCount = Int(output.frameLength) * MemoryLayout<Int16>.size
+      return .success(Data(bytes: samples[0], count: byteCount))
   }
 
   private func sendAudio(_ audio: Data) {
@@ -360,7 +442,7 @@ final class GeminiLiveSession {
     if now - lastMicrophoneLevelUpdateAt >= 0.1 {
       lastMicrophoneLevelUpdateAt = now
       audioDiagnostics.microphoneLevel = Self.rmsLevel(audio)
-      onAudioDiagnostics?(audioDiagnostics)
+      publishAudioDiagnostics()
     }
     sendRealtimeInput(["audio": [
       "data": audio.base64EncodedString(),
@@ -375,25 +457,23 @@ final class GeminiLiveSession {
       guard let string = String(data: message, encoding: .utf8) else {
         throw GeminiLiveSessionError.invalidUTF8Payload
       }
-      let previousSend = sendTask
-      let generation = connectionGeneration
       let isAudioPacket = input["audio"] != nil
-      sendTask = Task { [weak self] in
-        await previousSend?.value
-        guard let self, self.connectionGeneration == generation,
-              self.isConnected, let socket = self.socket else { return }
-        do {
-          try await socket.send(.string(string))
-          if isAudioPacket {
-            self.audioDiagnostics.sentPackets += 1
-            self.onAudioDiagnostics?(self.audioDiagnostics)
-          }
-        } catch {
-          NSLog("[Gemini] realtime input send failed: %@", self.safeErrorDescription(error.localizedDescription))
+      guard let sendQueueContinuation else { return }
+      switch sendQueueContinuation.yield(OutgoingMessage(payload: string, isAudio: isAudioPacket)) {
+      case .enqueued:
+        break
+      case .dropped(let dropped):
+        if dropped.isAudio {
+          audioDiagnostics.droppedPackets += 1
+          reportAudioError("Audio send queue is full; microphone packets are being dropped.")
         }
+      case .terminated:
+        reportAudioError("Audio send queue is closed.")
+      @unknown default:
+        reportAudioError("Audio send queue returned an unknown state.")
       }
     } catch {
-      NSLog("[Gemini] could not encode realtime input: %@", error.localizedDescription)
+      reportAudioError("Could not encode realtime input: \(error.localizedDescription)")
     }
   }
 
@@ -438,6 +518,23 @@ final class GeminiLiveSession {
     }
   }
 
+  private func publishAudioDiagnostics(force: Bool = false) {
+    let now = ProcessInfo.processInfo.systemUptime
+    guard force || now - lastDiagnosticsUpdateAt >= 0.2 else { return }
+    lastDiagnosticsUpdateAt = now
+    onAudioDiagnostics?(audioDiagnostics)
+  }
+
+  private func reportAudioError(_ message: String) {
+    guard audioDiagnostics.lastError != message else {
+      publishAudioDiagnostics()
+      return
+    }
+    audioDiagnostics.lastError = message
+    publishAudioDiagnostics(force: true)
+    NSLog("[Gemini] %@", message)
+  }
+
   private func reconnect() async {
     guard wantsSession, reconnectTask == nil else { return }
     onReconnecting?(true)
@@ -467,6 +564,10 @@ final class GeminiLiveSession {
       audioEngine.inputNode.removeTap(onBus: 0)
       inputTapInstalled = false
     }
+    audioCaptureContinuation?.finish()
+    audioCaptureContinuation = nil
+    audioCaptureTask?.cancel()
+    audioCaptureTask = nil
     player.stop()
     audioEngine.stop()
     if playerAttached {

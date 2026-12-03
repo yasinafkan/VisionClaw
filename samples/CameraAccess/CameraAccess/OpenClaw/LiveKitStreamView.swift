@@ -494,7 +494,13 @@ private struct GeminiAudioDiagnosticsView: View {
           .tint(.green)
           .frame(width: 56)
       }
-      Text("Sent \(diagnostics.sentPackets)  Received \(diagnostics.receivedPackets)")
+      Text("Sent \(diagnostics.sentPackets)  Received \(diagnostics.receivedPackets)  Dropped \(diagnostics.droppedPackets)")
+      if let error = diagnostics.lastError {
+        Text(error)
+          .foregroundStyle(.orange)
+          .lineLimit(2)
+          .fixedSize(horizontal: false, vertical: true)
+      }
     }
     .font(.system(size: 11, weight: .medium, design: .monospaced))
     .foregroundStyle(.white)

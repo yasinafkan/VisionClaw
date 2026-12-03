@@ -47,6 +47,16 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Test Gemini PCM conversion
+        run: |
+          xcodebuild test \
+            -project samples/CameraAccess/CameraAccess.xcodeproj \
+            -scheme CameraAccess \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
+            -derivedDataPath "$RUNNER_TEMP/CameraAccessTestDerivedData" \
+            -only-testing:CameraAccessTests/ViewModelIntegrationTests/testGeminiAudioConversionOwnsPCMOutputAfterSourceBufferLifetime \
+            CODE_SIGNING_ALLOWED=NO
+
       - name: Package unsigned IPA
         run: |
           APP="$(find build -type d -name 'CameraAccess.app' -print -quit)"
