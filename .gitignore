@@ -1,6 +1,12 @@
 
 __pycache__/
 .DS_Store
+**/.env
+**/.env.*
+!**/.env.example
+/agent/.venv/
+/agent/.google-api-key*
+/.local/visionclaw/
 # Android
 samples/CameraAccessAndroid/.gradle/
 samples/CameraAccessAndroid/app/build/

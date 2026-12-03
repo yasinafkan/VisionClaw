@@ -74,6 +74,29 @@ The first screen asks for an access code. The code is not something the author i
 
 Details for the gateway, tokens and app connections: [gateway/README.md](gateway/README.md).
 
+### Run the voice stack in GitHub Codespaces
+
+The Gateway and LiveKit Agent can run together in the same Codespace; Fly.io is
+not required. Keep the existing LiveKit and Gateway settings in the ignored
+`gateway/.env` file, with `AGENT_BACKEND_ENABLED=false` to avoid paid
+Anthropic Managed Agent calls.
+
+Run `./start.sh` from the repository root. On first run, it asks for the Gemini
+API key with terminal input hidden and stores it in the ignored
+`agent/.google-api-key` file with owner-only permissions. To replace a bad key,
+run `./start.sh --replace-gemini-key` from a terminal; if the Agent is already
+running, restart the Codespace after saving the replacement, then run
+`./start.sh` again. The script reuses the Python virtual environment, starts
+both services, and makes Codespaces port 8788 public for the iPhone. After
+reopening the Codespace, run `./start.sh` again; dependencies and local
+settings are retained. Both legacy `AIza...` keys and newer `AQ.` authorization
+keys are accepted.
+
+Use the printed Gateway URL in the iPhone app's gateway settings. The script
+does not make a Gemini generation request at startup; actual voice/video model
+usage begins when a call starts and remains subject to the Google account's
+available quota.
+
 ## Quick Start (iOS)
 
 ### 1. Clone and open

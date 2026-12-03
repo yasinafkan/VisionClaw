@@ -1,0 +1,24 @@
+[Unit]
+Description=VisionClaw Gateway
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=visionclaw-gateway
+WorkingDirectory=/opt/visionclaw/gateway
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/visionclaw/gateway.env
+ExecStart=/opt/visionclaw/gateway/node_modules/.bin/tsx src/server.ts
+Restart=on-failure
+RestartSec=5
+StateDirectory=visionclaw-gateway
+StateDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

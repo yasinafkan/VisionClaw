@@ -1,0 +1,24 @@
+[Unit]
+Description=VisionClaw LiveKit Agent
+Wants=network-online.target
+Requires=visionclaw-gateway.service
+After=network-online.target visionclaw-gateway.service
+
+[Service]
+Type=simple
+User=visionclaw-agent
+WorkingDirectory=/opt/visionclaw/agent
+EnvironmentFile=/etc/visionclaw/agent.env
+ExecStart=/opt/visionclaw/agent/.venv/bin/python /opt/visionclaw/agent/main.py start
+Restart=on-failure
+RestartSec=5
+StateDirectory=visionclaw-agent
+StateDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

@@ -142,6 +142,12 @@ app.post("/v1/chat/completions", async (req, res) => {
     res.status(401).json({ error: { message: "invalid or missing gateway token" } });
     return;
   }
+  if (!config.agentBackendEnabled) {
+    res.status(503).json({
+      error: { code: "agent_backend_disabled", message: "Task delegation is disabled on this gateway" },
+    });
+    return;
+  }
 
   const messages = (req.body?.messages ?? []) as Array<{ role: string; content: string }>;
   const lastUser = [...messages].reverse().find((m) => m.role === "user")?.content?.trim();
@@ -436,7 +442,9 @@ app.post("/livekit-token", async (req, res) => {
   // Pre-warm: session creation costs ~3-4s, which on a lazy path lands on the
   // call's first task. Kicking it off now hides the cold start behind call
   // setup and greeting time.
-  void ensureUser(userId).catch((err) => console.warn(`[provision] pre-warm failed for ${userId}:`, err));
+  if (config.agentBackendEnabled) {
+    void ensureUser(userId).catch((err) => console.warn(`[provision] pre-warm failed for ${userId}:`, err));
+  }
   const { AccessToken } = await import("livekit-server-sdk");
   // The engine choice (gemini | openai) rides as participant metadata; the
   // worker reads it when the user joins and picks the realtime model.

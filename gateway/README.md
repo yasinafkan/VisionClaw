@@ -37,6 +37,11 @@ npm run dev                 # gateway on :8788
 store, and vault are provisioned lazily on first request (or eagerly via
 `npm run provision -- alice bob`).
 
+Set `AGENT_BACKEND_ENABLED=false` to run the LiveKit/Gemini voice path without
+Anthropic Managed Agents. In this mode `/apps` still validates the access code
+but returns an empty app list, LiveKit ticket creation skips CMA pre-warming,
+and delegated task requests return 503.
+
 **App setup** (Settings → Agent): host = `http://<gateway-host>`, port = `8788`,
 gateway token = the user's token. Local self-hosted mode keeps working — this
 is an alternative backend, not a replacement.

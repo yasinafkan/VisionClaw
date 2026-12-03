@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Express, Request, Response } from "express";
 import { anthropic } from "./cma.js";
+import { config } from "./config.js";
 import {
   activeApps,
   appAvailable,
@@ -513,6 +514,10 @@ export function registerConnectRoutes(
     const userId = userFromRequest(req);
     if (!userId) {
       res.status(401).json({ error: { message: "invalid or missing gateway token" } });
+      return;
+    }
+    if (!config.agentBackendEnabled) {
+      res.json({ apps: [] });
       return;
     }
     try {

@@ -24,6 +24,8 @@ export interface GatewayConfig {
    * which authenticates users itself via room-token identity.
    */
   serviceToken?: string;
+  /** Whether Anthropic Managed Agents backs delegated tasks and app vaults. */
+  agentBackendEnabled: boolean;
   /** Google sign-in: whether unknown accounts may register at all. */
   registrationOpen: boolean;
   /** Email domains whose new accounts skip the approval queue. */
@@ -57,6 +59,7 @@ export const config: GatewayConfig = {
   quickAnswerTimeoutMs: Number(process.env.QUICK_ANSWER_TIMEOUT_MS ?? 30_000),
   spawnMode: process.env.SPAWN_MODE !== "false",
   serviceToken: process.env.GATEWAY_SERVICE_TOKEN || undefined,
+  agentBackendEnabled: process.env.AGENT_BACKEND_ENABLED !== "false",
   registrationOpen: process.env.REGISTRATION_OPEN !== "false",
   autoApproveDomains: (process.env.AUTO_APPROVE_DOMAINS ?? "")
     .split(",")
