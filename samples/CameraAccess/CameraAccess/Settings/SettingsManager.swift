@@ -182,6 +182,12 @@ final class SettingsManager {
   }
 
   static let showCaptionsKey = "showCaptions"
+  static let wakeWordEnabledKey = "wakeWordEnabled"
+
+  var wakeWordEnabled: Bool {
+    get { defaults.object(forKey: Self.wakeWordEnabledKey) as? Bool ?? true }
+    set { defaults.set(newValue, forKey: Self.wakeWordEnabledKey) }
+  }
 
   /// Assistive mode, for blind and low-vision users: the agent switches to a
   /// speech-first prompt (clock directions, verbatim reading, no safety claims)
@@ -272,6 +278,7 @@ final class SettingsManager {
       defaults.removeObject(forKey: key.rawValue)
     }
     defaults.removeObject(forKey: Self.assistiveModeKey)
+    defaults.removeObject(forKey: Self.wakeWordEnabledKey)
     defaults.removeObject(forKey: VoiceConnectionMode.defaultsKey)
   }
 }

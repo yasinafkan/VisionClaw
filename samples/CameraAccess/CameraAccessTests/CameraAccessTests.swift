@@ -91,6 +91,44 @@ class ViewModelIntegrationTests: XCTestCase {
     XCTAssertNotEqual(audio, Data(repeating: 0, count: audio.count))
   }
 
+  func testMicrophoneCaptureCannotBeClaimedByWakeWordAndGeminiSimultaneously() {
+    let wakeWordOwner = UUID()
+    let geminiOwner = UUID()
+    defer {
+      MicrophoneCaptureCoordinator.release(wakeWordOwner)
+      MicrophoneCaptureCoordinator.release(geminiOwner)
+    }
+
+    XCTAssertTrue(MicrophoneCaptureCoordinator.claim(wakeWordOwner))
+    XCTAssertFalse(MicrophoneCaptureCoordinator.claim(geminiOwner))
+    MicrophoneCaptureCoordinator.release(wakeWordOwner)
+    XCTAssertTrue(MicrophoneCaptureCoordinator.claim(geminiOwner))
+    XCTAssertFalse(MicrophoneCaptureCoordinator.claim(wakeWordOwner))
+  }
+
+  func testWakeWordInputFormatRejectsInvalidSampleRateChannelsAndEncoding() {
+    XCTAssertTrue(MicrophoneCaptureCoordinator.isValidInputFormat(
+      sampleRate: 48_000,
+      channelCount: 1,
+      commonFormat: .pcmFormatFloat32
+    ))
+    XCTAssertFalse(MicrophoneCaptureCoordinator.isValidInputFormat(
+      sampleRate: .nan,
+      channelCount: 1,
+      commonFormat: .pcmFormatFloat32
+    ))
+    XCTAssertFalse(MicrophoneCaptureCoordinator.isValidInputFormat(
+      sampleRate: 48_000,
+      channelCount: 0,
+      commonFormat: .pcmFormatFloat32
+    ))
+    XCTAssertFalse(MicrophoneCaptureCoordinator.isValidInputFormat(
+      sampleRate: 48_000,
+      channelCount: 1,
+      commonFormat: .other
+    ))
+  }
+
 #if !arch(x86_64)
   func testVideoStreamingFlow() async throws {
     guard let camera = cameraKit else {

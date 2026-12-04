@@ -3,13 +3,51 @@ import Foundation
 import Speech
 
 @MainActor
+enum MicrophoneCaptureCoordinator {
+  private static var activeOwner: UUID?
+
+  static func claim(_ owner: UUID) -> Bool {
+    guard activeOwner == nil || activeOwner == owner else { return false }
+    activeOwner = owner
+    return true
+  }
+
+  static func release(_ owner: UUID) {
+    guard activeOwner == owner else { return }
+    activeOwner = nil
+  }
+
+  static func owns(_ owner: UUID) -> Bool {
+    activeOwner == owner
+  }
+
+  static func isValidInputFormat(
+    sampleRate: Double,
+    channelCount: UInt32,
+    commonFormat: AVAudioCommonFormat
+  ) -> Bool {
+    sampleRate.isFinite && sampleRate > 0 && channelCount > 0 && commonFormat != .other
+  }
+
+  static func isValidInputFormat(_ format: AVAudioFormat) -> Bool {
+    isValidInputFormat(
+      sampleRate: format.sampleRate,
+      channelCount: format.channelCount,
+      commonFormat: format.commonFormat
+    )
+  }
+}
+
+@MainActor
 final class WakeWordListener {
+  private let microphoneClaimID = UUID()
   private let audioEngine = AVAudioEngine()
   private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "tr-TR"))
   private var request: SFSpeechAudioBufferRecognitionRequest?
   private var recognitionTask: SFSpeechRecognitionTask?
   private var onWake: (() -> Void)?
   private var isStarting = false
+  private var startGeneration = 0
   private var tapInstalled = false
   private var restartingRecognition = false
   private var hasActiveAudioSession = false
@@ -17,29 +55,39 @@ final class WakeWordListener {
 
   func start(onWake: @escaping () -> Void) {
     guard !isListening, !isStarting else { return }
+    guard MicrophoneCaptureCoordinator.claim(microphoneClaimID) else {
+      NSLog("[WakeWord] microphone is owned by another audio session")
+      return
+    }
     guard let recognizer, recognizer.supportsOnDeviceRecognition else {
+      MicrophoneCaptureCoordinator.release(microphoneClaimID)
       NSLog("[WakeWord] on-device Turkish speech recognition is unavailable")
       return
     }
     isStarting = true
+    startGeneration &+= 1
+    let generation = startGeneration
     self.onWake = onWake
     SFSpeechRecognizer.requestAuthorization { [weak self] authorization in
       Task { @MainActor [weak self] in
         guard let self else { return }
-        guard self.isStarting else { return }
+        guard self.isStarting, self.startGeneration == generation else { return }
         guard authorization == .authorized else {
           self.isStarting = false
+          MicrophoneCaptureCoordinator.release(self.microphoneClaimID)
           NSLog("[WakeWord] speech recognition permission was not granted")
           return
         }
-        await self.startAfterPermissions()
+        await self.startAfterPermissions(generation: generation)
       }
     }
   }
 
   func stop() {
     isStarting = false
+    startGeneration &+= 1
     isListening = false
+    MicrophoneCaptureCoordinator.release(microphoneClaimID)
     if tapInstalled {
       audioEngine.inputNode.removeTap(onBus: 0)
       tapInstalled = false
@@ -60,15 +108,17 @@ final class WakeWordListener {
     }
   }
 
-  private func startAfterPermissions() async {
-    guard isStarting else { return }
+  private func startAfterPermissions(generation: Int) async {
+    guard isStarting, startGeneration == generation else { return }
     let audioSession = AVAudioSession.sharedInstance()
     if audioSession.recordPermission != .granted {
       let granted = await withCheckedContinuation { continuation in
         audioSession.requestRecordPermission { continuation.resume(returning: $0) }
       }
-      guard granted, isStarting else {
+      guard granted, isStarting, startGeneration == generation else {
+        guard startGeneration == generation else { return }
         isStarting = false
+        MicrophoneCaptureCoordinator.release(microphoneClaimID)
         if !granted { NSLog("[WakeWord] microphone permission was not granted") }
         return
       }
@@ -83,12 +133,16 @@ final class WakeWordListener {
       hasActiveAudioSession = true
       let input = audioEngine.inputNode
       let format = input.outputFormat(forBus: 0)
-      guard format.sampleRate > 0 else {
+      guard MicrophoneCaptureCoordinator.owns(microphoneClaimID),
+        MicrophoneCaptureCoordinator.isValidInputFormat(format) else {
         throw NSError(domain: "WakeWordListener", code: 1,
                       userInfo: [NSLocalizedDescriptionKey: "Microphone input is unavailable."])
       }
       isListening = true
-      beginRecognition(on: input, format: format)
+      guard beginRecognition(on: input, format: format) else {
+        throw NSError(domain: "WakeWordListener", code: 2,
+              userInfo: [NSLocalizedDescriptionKey: "Microphone input format is unavailable."])
+      }
       try audioEngine.start()
       isStarting = false
     } catch {
@@ -111,12 +165,15 @@ final class WakeWordListener {
           NSLog("[WakeWord] audio session cleanup failed: %@", error.localizedDescription)
         }
       }
+      MicrophoneCaptureCoordinator.release(microphoneClaimID)
       NSLog("[WakeWord] could not start local recognition: %@", error.localizedDescription)
     }
   }
 
-  private func beginRecognition(on input: AVAudioInputNode, format: AVAudioFormat) {
-    guard isListening, let recognizer else { return }
+  private func beginRecognition(on input: AVAudioInputNode, format: AVAudioFormat) -> Bool {
+    guard isListening, !tapInstalled, let recognizer,
+          MicrophoneCaptureCoordinator.owns(microphoneClaimID),
+          MicrophoneCaptureCoordinator.isValidInputFormat(format) else { return false }
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.shouldReportPartialResults = true
     request.requiresOnDeviceRecognition = true
@@ -145,6 +202,7 @@ final class WakeWordListener {
         Task { @MainActor [weak self] in self?.restartAfterRecognitionEnded(nil) }
       }
     }
+    return true
   }
 
   private func restartAfterRecognitionEnded(_ error: Error?) {
@@ -160,7 +218,14 @@ final class WakeWordListener {
     request?.endAudio()
     request = nil
     recognitionTask = nil
-    beginRecognition(on: audioEngine.inputNode, format: audioEngine.inputNode.outputFormat(forBus: 0))
+    let input = audioEngine.inputNode
+    let format = input.outputFormat(forBus: 0)
+    guard beginRecognition(on: input, format: format) else {
+      restartingRecognition = false
+      stop()
+      NSLog("[WakeWord] microphone format became unavailable")
+      return
+    }
     restartingRecognition = false
   }
 }

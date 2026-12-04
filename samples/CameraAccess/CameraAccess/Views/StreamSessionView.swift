@@ -27,6 +27,7 @@ struct StreamSessionView: View {
   @AppStorage(CaptureSource.defaultsKey) private var captureSourceRaw = CaptureSource.iPhoneCamera.rawValue
   @AppStorage(IntelligenceEngine.defaultsKey) private var intelligenceRaw = IntelligenceEngine.openai.rawValue
   @AppStorage(VoiceConnectionMode.defaultsKey) private var connectionModeRaw = VoiceConnectionMode.directGemini.rawValue
+  @AppStorage(SettingsManager.wakeWordEnabledKey) private var wakeWordEnabled = true
   @AppStorage(SettingsManager.assistiveModeKey) private var assistiveMode = false
   @State private var glassesAutoStarted = false
 
@@ -174,6 +175,9 @@ struct StreamSessionView: View {
             await liveKit.start()
           }
         }
+      }
+      .onChange(of: wakeWordEnabled) { _ in
+        liveKit.updateWakeWordListening(isForeground: scenePhase == .active)
       }
   }
 

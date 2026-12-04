@@ -53,6 +53,7 @@ struct SettingsView: View {
   @AppStorage(CaptureSource.defaultsKey) private var captureSourceRaw = CaptureSource.iPhoneCamera.rawValue
   @AppStorage(IntelligenceEngine.defaultsKey) private var intelligenceRaw = IntelligenceEngine.openai.rawValue
   @AppStorage(SettingsManager.showCaptionsKey) private var showCaptions = true
+  @AppStorage(SettingsManager.wakeWordEnabledKey) private var wakeWordEnabled = true
   @AppStorage(SettingsManager.assistiveModeKey) private var assistiveMode = false
   @State private var geminiAPIKey = ""
 
@@ -88,6 +89,7 @@ struct SettingsView: View {
             SecureField("Gemini API key", text: $geminiAPIKey)
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
+            Toggle("Hey Gemini", isOn: $wakeWordEnabled)
             Toggle("Show captions", isOn: $showCaptions)
           }
         } else {

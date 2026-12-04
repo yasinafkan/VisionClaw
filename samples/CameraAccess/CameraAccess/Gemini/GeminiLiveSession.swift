@@ -70,6 +70,7 @@ final class GeminiLiveSession {
   private let endpoint = URL(string:
     "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
   private let model = "gemini-4-live"
+  private let microphoneClaimID = UUID()
   private let audioEngine = AVAudioEngine()
   private let player = AVAudioPlayerNode()
   private let ciContext = CIContext()
@@ -83,7 +84,9 @@ final class GeminiLiveSession {
   private var audioCaptureContinuation: AsyncStream<AudioCaptureEvent>.Continuation?
   private var inputTapInstalled = false
   private var playerAttached = false
+  private var hasActiveAudioSession = false
   private var wantsSession = false
+  private var audioStartGeneration = 0
   private var setupComplete = false
   private var connectionGeneration = 0
   private var lastVideoFrameAt: TimeInterval = 0
@@ -103,24 +106,35 @@ final class GeminiLiveSession {
         userInfo: [NSLocalizedDescriptionKey: "Add a Gemini API key in Settings."]
       )
     }
-
-    wantsSession = true
-    audioDiagnostics = AudioDiagnostics()
-    onAudioDiagnostics?(audioDiagnostics)
-    guard await requestMicrophonePermission(), wantsSession else {
-      wantsSession = false
+    guard MicrophoneCaptureCoordinator.claim(microphoneClaimID) else {
       throw NSError(
         domain: "GeminiLiveSession",
-        code: 5,
-        userInfo: [NSLocalizedDescriptionKey: "Allow microphone access to start a Gemini Live session."]
+        code: 7,
+        userInfo: [NSLocalizedDescriptionKey: "The microphone is already in use."]
       )
     }
 
+    wantsSession = true
+    audioStartGeneration &+= 1
+    let generation = audioStartGeneration
+    audioDiagnostics = AudioDiagnostics()
+    onAudioDiagnostics?(audioDiagnostics)
+
     do {
+      guard await requestMicrophonePermission(), wantsSession,
+            generation == audioStartGeneration else {
+        throw NSError(
+          domain: "GeminiLiveSession",
+          code: 5,
+          userInfo: [NSLocalizedDescriptionKey: "Allow microphone access to start a Gemini Live session."]
+        )
+      }
       try await connect()
+      guard wantsSession, generation == audioStartGeneration else { throw CancellationError() }
       try configureAudio()
       startReceiving()
     } catch {
+      guard generation == audioStartGeneration else { throw error }
       wantsSession = false
       setupComplete = false
       connectionGeneration &+= 1
@@ -136,6 +150,7 @@ final class GeminiLiveSession {
 
   func stop() async {
     wantsSession = false
+    audioStartGeneration &+= 1
     reconnectTask?.cancel()
     reconnectTask = nil
     receiveTask?.cancel()
@@ -362,6 +377,7 @@ final class GeminiLiveSession {
     let audioSession = AVAudioSession.sharedInstance()
     try audioSession.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetooth, .allowBluetoothA2DP])
     try audioSession.setActive(true)
+    hasActiveAudioSession = true
     do {
       try audioSession.setPreferredIOBufferDuration(0.02)
     } catch {
@@ -380,12 +396,15 @@ final class GeminiLiveSession {
       NSLog("[Gemini] echo cancellation unavailable: %@", error.localizedDescription)
     }
     let inputFormat = input.outputFormat(forBus: 0)
-    guard inputFormat.sampleRate > 0,
+    guard !inputTapInstalled,
+          MicrophoneCaptureCoordinator.owns(microphoneClaimID),
+          MicrophoneCaptureCoordinator.isValidInputFormat(inputFormat),
           let pcmFormat = AVAudioFormat(
             commonFormat: .pcmFormatInt16,
             sampleRate: 16_000,
             channels: 1,
             interleaved: false),
+          MicrophoneCaptureCoordinator.isValidInputFormat(pcmFormat),
           let converter = AVAudioConverter(from: inputFormat, to: pcmFormat) else {
       throw NSError(domain: "GeminiLiveSession", code: 4,
                     userInfo: [NSLocalizedDescriptionKey: "Microphone audio format is unavailable."])
@@ -609,11 +628,15 @@ final class GeminiLiveSession {
       audioEngine.detach(player)
       playerAttached = false
     }
-    do {
-      try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-    } catch {
-      NSLog("[Gemini] audio session deactivation failed: %@", error.localizedDescription)
+    if hasActiveAudioSession {
+      hasActiveAudioSession = false
+      do {
+        try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+      } catch {
+        NSLog("[Gemini] audio session deactivation failed: %@", error.localizedDescription)
+      }
     }
+    MicrophoneCaptureCoordinator.release(microphoneClaimID)
   }
 
   private func requestMicrophonePermission() async -> Bool {
