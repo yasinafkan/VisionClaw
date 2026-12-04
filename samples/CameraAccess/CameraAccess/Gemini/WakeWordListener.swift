@@ -126,6 +126,11 @@ final class WakeWordListener {
 
     do {
       try audioSession.setCategory(.record, mode: .measurement, options: [.allowBluetooth])
+      do {
+        try audioSession.setPreferredIOBufferDuration(0.1)
+      } catch {
+        NSLog("[WakeWord] could not set low-power audio buffer: %@", error.localizedDescription)
+      }
       if let glassesMic = audioSession.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) {
         try audioSession.setPreferredInput(glassesMic)
       }
@@ -178,7 +183,7 @@ final class WakeWordListener {
     request.shouldReportPartialResults = true
     request.requiresOnDeviceRecognition = true
     self.request = request
-    input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+    input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
       request.append(buffer)
     }
     tapInstalled = true

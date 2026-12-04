@@ -28,6 +28,7 @@ struct StreamSessionView: View {
   @AppStorage(IntelligenceEngine.defaultsKey) private var intelligenceRaw = IntelligenceEngine.openai.rawValue
   @AppStorage(VoiceConnectionMode.defaultsKey) private var connectionModeRaw = VoiceConnectionMode.directGemini.rawValue
   @AppStorage(SettingsManager.wakeWordEnabledKey) private var wakeWordEnabled = true
+  @AppStorage(SettingsManager.backgroundWakeWordEnabledKey) private var backgroundWakeWordEnabled = false
   @AppStorage(SettingsManager.assistiveModeKey) private var assistiveMode = false
   @State private var glassesAutoStarted = false
 
@@ -177,6 +178,9 @@ struct StreamSessionView: View {
         }
       }
       .onChange(of: wakeWordEnabled) { _ in
+        liveKit.updateWakeWordListening(isForeground: scenePhase == .active)
+      }
+      .onChange(of: backgroundWakeWordEnabled) { _ in
         liveKit.updateWakeWordListening(isForeground: scenePhase == .active)
       }
   }

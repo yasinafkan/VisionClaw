@@ -54,6 +54,7 @@ struct SettingsView: View {
   @AppStorage(IntelligenceEngine.defaultsKey) private var intelligenceRaw = IntelligenceEngine.openai.rawValue
   @AppStorage(SettingsManager.showCaptionsKey) private var showCaptions = true
   @AppStorage(SettingsManager.wakeWordEnabledKey) private var wakeWordEnabled = true
+  @AppStorage(SettingsManager.backgroundWakeWordEnabledKey) private var backgroundWakeWordEnabled = false
   @AppStorage(SettingsManager.assistiveModeKey) private var assistiveMode = false
   @State private var geminiAPIKey = ""
 
@@ -73,7 +74,7 @@ struct SettingsView: View {
 
         Section(header: Text("Voice connection"), footer: Text(
           connectionModeRaw == VoiceConnectionMode.directGemini.rawValue
-            ? "Direct Gemini sends audio and up to one camera frame per second to Google. “Hey Gemini” uses on-device Turkish speech recognition in the foreground when supported; tap the call button otherwise. An active conversation can continue as background audio."
+            ? "Direct Gemini sends audio and up to one camera frame per second to Google. “Hey Gemini” uses on-device Turkish speech recognition. Enable background listening to keep it active while locked; media is sent only after activation. An active conversation can continue as background audio."
             : "Uses the existing Gateway, LiveKit, and agent service.")) {
           Picker("Connection", selection: $connectionModeRaw) {
             ForEach(VoiceConnectionMode.allCases, id: \.rawValue) { mode in
@@ -90,6 +91,8 @@ struct SettingsView: View {
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
             Toggle("Hey Gemini", isOn: $wakeWordEnabled)
+            Toggle("Background listening", isOn: $backgroundWakeWordEnabled)
+              .disabled(!wakeWordEnabled)
             Toggle("Show captions", isOn: $showCaptions)
           }
         } else {

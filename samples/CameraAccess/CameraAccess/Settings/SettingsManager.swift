@@ -183,10 +183,16 @@ final class SettingsManager {
 
   static let showCaptionsKey = "showCaptions"
   static let wakeWordEnabledKey = "wakeWordEnabled"
+  static let backgroundWakeWordEnabledKey = "backgroundWakeWordEnabled"
 
   var wakeWordEnabled: Bool {
     get { defaults.object(forKey: Self.wakeWordEnabledKey) as? Bool ?? true }
     set { defaults.set(newValue, forKey: Self.wakeWordEnabledKey) }
+  }
+
+  var backgroundWakeWordEnabled: Bool {
+    get { defaults.bool(forKey: Self.backgroundWakeWordEnabledKey) }
+    set { defaults.set(newValue, forKey: Self.backgroundWakeWordEnabledKey) }
   }
 
   /// Assistive mode, for blind and low-vision users: the agent switches to a
