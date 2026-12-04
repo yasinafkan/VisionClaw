@@ -97,6 +97,7 @@ jobs:
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro' \
             -derivedDataPath "$RUNNER_TEMP/CameraAccessTestDerivedData" \
             -only-testing:CameraAccessTests/ViewModelIntegrationTests/testGeminiAudioConversionOwnsPCMOutputAfterSourceBufferLifetime \
+            -only-testing:CameraAccessTests/ViewModelIntegrationTests/testGeminiPlaybackConvertsPCM16ToPlayerOutputFormat \
             -only-testing:CameraAccessTests/ViewModelIntegrationTests/testMicrophoneCaptureCannotBeClaimedByWakeWordAndGeminiSimultaneously \
             -only-testing:CameraAccessTests/ViewModelIntegrationTests/testWakeWordInputFormatRejectsInvalidSampleRateChannelsAndEncoding \
             CODE_SIGNING_ALLOWED=NO

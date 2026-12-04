@@ -82,6 +82,8 @@ final class GeminiLiveSession {
   private var sendQueueContinuation: AsyncStream<OutgoingMessage>.Continuation?
   private var audioCaptureTask: Task<Void, Never>?
   private var audioCaptureContinuation: AsyncStream<AudioCaptureEvent>.Continuation?
+  private var audioEngineConfigurationObserver: NSObjectProtocol?
+  private var audioRouteChangeObserver: NSObjectProtocol?
   private var inputTapInstalled = false
   private var playerAttached = false
   private var hasActiveAudioSession = false
@@ -447,6 +449,7 @@ final class GeminiLiveSession {
     audioEngine.prepare()
     try audioEngine.start()
     player.play()
+    observeAudioConfigurationChanges()
   }
 
   nonisolated static func convert(
@@ -531,24 +534,165 @@ final class GeminiLiveSession {
   }
 
   private func play(_ data: Data, sampleRate: Double) -> Bool {
-    guard let format = AVAudioFormat(
+    guard wantsSession, setupComplete, audioEngine.isRunning, player.isPlaying,
+          MicrophoneCaptureCoordinator.owns(microphoneClaimID),
+          let outputFormat = playerOutputFormat() else {
+      reportAudioError("Gemini playback is unavailable because its audio engine or player connection is inactive.")
+      return false
+    }
+
+    switch Self.convertPlaybackAudio(data, sampleRate: sampleRate, to: outputFormat) {
+    case .failure(let error):
+      reportAudioError("Gemini playback audio was dropped: \(error.localizedDescription)")
+      return false
+    case .success(let buffer):
+      guard buffer.frameLength > 0,
+            buffer.frameLength <= buffer.frameCapacity,
+            Self.audioFormatsMatch(buffer.format, outputFormat) else {
+        reportAudioError("Gemini playback conversion produced an incompatible audio buffer.")
+        return false
+      }
+      player.scheduleBuffer(buffer)
+      return true
+    }
+  }
+
+  nonisolated static func convertPlaybackAudio(
+    _ data: Data,
+    sampleRate: Double,
+    to outputFormat: AVAudioFormat
+  ) -> Result<AVAudioPCMBuffer, AudioConversionError> {
+    guard sampleRate.isFinite, sampleRate > 0,
+          outputFormat.sampleRate.isFinite, outputFormat.sampleRate > 0,
+          outputFormat.channelCount > 0,
+          outputFormat.commonFormat != .otherFormat,
+          !data.isEmpty, data.count.isMultiple(of: MemoryLayout<Int16>.size) else {
+      return .failure(AudioConversionError(message: "Invalid Gemini PCM data or playback format."))
+    }
+    guard let inputFormat = AVAudioFormat(
       commonFormat: .pcmFormatInt16,
       sampleRate: sampleRate,
       channels: 1,
       interleaved: false),
-      data.count >= MemoryLayout<Int16>.size,
-      data.count.isMultiple(of: MemoryLayout<Int16>.size) else { return false }
+      let converter = AVAudioConverter(from: inputFormat, to: outputFormat) else {
+      return .failure(AudioConversionError(message: "Could not create the Gemini playback audio converter."))
+    }
     let frameCount = data.count / MemoryLayout<Int16>.size
-    guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frameCount)),
-          let samples = buffer.int16ChannelData?[0] else { return false }
-    buffer.frameLength = AVAudioFrameCount(frameCount)
+    guard frameCount > 0, frameCount <= Int(AVAudioFrameCount.max) else {
+      return .failure(AudioConversionError(message: "Gemini PCM packet exceeds the supported frame capacity."))
+    }
+    guard let input = AVAudioPCMBuffer(
+      pcmFormat: inputFormat,
+      frameCapacity: AVAudioFrameCount(frameCount)),
+      let samples = input.int16ChannelData?[0] else {
+      return .failure(AudioConversionError(message: "Could not allocate the Gemini PCM input buffer."))
+    }
+    input.frameLength = AVAudioFrameCount(frameCount)
     data.withUnsafeBytes { bytes in
       if let baseAddress = bytes.baseAddress {
         memcpy(samples, baseAddress, data.count)
       }
     }
-    player.scheduleBuffer(buffer)
-    return true
+
+    let requiredCapacity = Double(frameCount) * outputFormat.sampleRate / sampleRate + 32
+    guard requiredCapacity.isFinite, requiredCapacity > 0,
+          requiredCapacity <= Double(AVAudioFrameCount.max),
+          let output = AVAudioPCMBuffer(
+            pcmFormat: outputFormat,
+            frameCapacity: AVAudioFrameCount(requiredCapacity)) else {
+      return .failure(AudioConversionError(message: "Could not allocate the Gemini playback output buffer."))
+    }
+    var consumed = false
+    var conversionError: NSError?
+    let status = converter.convert(to: output, error: &conversionError) { _, inputStatus in
+      guard !consumed else {
+        inputStatus.pointee = .noDataNow
+        return nil
+      }
+      consumed = true
+      inputStatus.pointee = .haveData
+      return input
+    }
+    guard status != .error, output.frameLength > 0,
+          output.frameLength <= output.frameCapacity else {
+      return .failure(AudioConversionError(
+        message: conversionError?.localizedDescription ?? "Gemini playback conversion produced no valid PCM frames."
+      ))
+    }
+    return .success(output)
+  }
+
+  private func playerOutputFormat() -> AVAudioFormat? {
+    let mixer = audioEngine.mainMixerNode
+    guard playerAttached,
+          audioEngine.attachedNodes.contains(where: { $0 === player }),
+          audioEngine.outputConnectionPoints(for: player, outputBus: 0).contains(where: {
+            $0.node === mixer && $0.bus == 0
+          }) else {
+      return nil
+    }
+    let playerFormat = player.outputFormat(forBus: 0)
+    let mixerInputFormat = mixer.inputFormat(forBus: 0)
+    guard Self.audioFormatsMatch(playerFormat, mixerInputFormat) else { return nil }
+    return playerFormat
+  }
+
+  nonisolated private static func audioFormatsMatch(_ lhs: AVAudioFormat, _ rhs: AVAudioFormat) -> Bool {
+    lhs.sampleRate.isFinite && lhs.sampleRate > 0
+      && lhs.channelCount > 0
+      && lhs.sampleRate == rhs.sampleRate
+      && lhs.channelCount == rhs.channelCount
+      && lhs.commonFormat == rhs.commonFormat
+      && lhs.isInterleaved == rhs.isInterleaved
+  }
+
+  private func observeAudioConfigurationChanges() {
+    removeAudioConfigurationObservers()
+    let generation = audioStartGeneration
+    audioEngineConfigurationObserver = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange,
+      object: audioEngine,
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.refreshPlaybackConnection(for: generation)
+      }
+    }
+    audioRouteChangeObserver = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.routeChangeNotification,
+      object: AVAudioSession.sharedInstance(),
+      queue: .main
+    ) { [weak self] _ in
+      Task { @MainActor [weak self] in
+        self?.refreshPlaybackConnection(for: generation)
+      }
+    }
+  }
+
+  private func refreshPlaybackConnection(for generation: Int) {
+    guard generation == audioStartGeneration, wantsSession, playerAttached else { return }
+    player.stop()
+    audioEngine.stop()
+    audioEngine.disconnectNodeOutput(player)
+    audioEngine.connect(player, to: audioEngine.mainMixerNode, format: nil)
+    audioEngine.prepare()
+    do {
+      try audioEngine.start()
+      player.play()
+    } catch {
+      reportAudioError("Could not restart Gemini playback after an audio route change: \(error.localizedDescription)")
+    }
+  }
+
+  private func removeAudioConfigurationObservers() {
+    if let audioEngineConfigurationObserver {
+      NotificationCenter.default.removeObserver(audioEngineConfigurationObserver)
+      self.audioEngineConfigurationObserver = nil
+    }
+    if let audioRouteChangeObserver {
+      NotificationCenter.default.removeObserver(audioRouteChangeObserver)
+      self.audioRouteChangeObserver = nil
+    }
   }
 
   nonisolated private static func audioSampleRate(from mimeType: String) -> Double? {
@@ -613,6 +757,7 @@ final class GeminiLiveSession {
   }
 
   private func stopAudio() {
+    removeAudioConfigurationObservers()
     if inputTapInstalled {
       audioEngine.inputNode.removeTap(onBus: 0)
       inputTapInstalled = false

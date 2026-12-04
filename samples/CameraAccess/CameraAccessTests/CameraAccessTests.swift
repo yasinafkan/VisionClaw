@@ -91,6 +91,38 @@ class ViewModelIntegrationTests: XCTestCase {
     XCTAssertNotEqual(audio, Data(repeating: 0, count: audio.count))
   }
 
+  func testGeminiPlaybackConvertsPCM16ToPlayerOutputFormat() {
+    let data = Data(repeating: 0x20, count: 960)
+    guard let outputFormat = AVAudioFormat(
+      commonFormat: .pcmFormatFloat32,
+      sampleRate: 48_000,
+      channels: 2,
+      interleaved: false) else {
+      XCTFail("Could not create the simulated player output format.")
+      return
+    }
+
+    switch GeminiLiveSession.convertPlaybackAudio(data, sampleRate: 24_000, to: outputFormat) {
+    case .failure(let error):
+      XCTFail("Playback conversion failed: \(error.localizedDescription)")
+    case .success(let buffer):
+      XCTAssertGreaterThan(buffer.frameLength, 0)
+      XCTAssertEqual(buffer.format.sampleRate, 48_000)
+      XCTAssertEqual(buffer.format.channelCount, 2)
+      XCTAssertEqual(buffer.format.commonFormat, .pcmFormatFloat32)
+      XCTAssertFalse(buffer.format.isInterleaved)
+      XCTAssertNotNil(buffer.floatChannelData)
+    }
+
+    if case .success = GeminiLiveSession.convertPlaybackAudio(
+      Data([0x20]),
+      sampleRate: 24_000,
+      to: outputFormat
+    ) {
+      XCTFail("Malformed PCM data must not produce a playback buffer.")
+    }
+  }
+
   func testMicrophoneCaptureCannotBeClaimedByWakeWordAndGeminiSimultaneously() {
     let wakeWordOwner = UUID()
     let geminiOwner = UUID()
