@@ -331,11 +331,11 @@ final class WakeWordListener {
   }
 
   static func matchesWakePhrase(_ text: String) -> Bool {
-    let folded = text.folding(
-      options: [.diacriticInsensitive, .caseInsensitive],
-      locale: Locale(identifier: "tr_TR")
-    )
-    let normalized = folded.split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
+    let normalized = text
+      .lowercased(with: Locale(identifier: "tr_TR"))
+      .folding(options: [.diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+      .split(whereSeparator: { !$0.isLetter })
+      .joined(separator: " ")
     return normalized.contains("hey gemini") || normalized.contains("hey cemini") ||
       normalized.contains("gemini ac")
   }
