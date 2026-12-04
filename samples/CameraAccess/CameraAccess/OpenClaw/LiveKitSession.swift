@@ -363,10 +363,13 @@ final class LiveKitSession: NSObject, ObservableObject {
   }
 
   private func refreshWakeWordListening() {
+    guard !isActive else {
+      wakeWordListener.stop(deactivateAudioSession: false)
+      return
+    }
     guard (appIsForeground || SettingsManager.shared.backgroundWakeWordEnabled),
           SettingsManager.shared.voiceConnectionMode == .directGemini,
-          SettingsManager.shared.wakeWordEnabled,
-          !isActive else {
+          SettingsManager.shared.wakeWordEnabled else {
       wakeWordListener.stop()
       return
     }

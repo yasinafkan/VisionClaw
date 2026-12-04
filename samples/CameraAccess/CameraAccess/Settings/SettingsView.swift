@@ -84,15 +84,22 @@ struct SettingsView: View {
           .pickerStyle(.segmented)
         }
 
+        Section(header: Text("Wake word"), footer: Text(
+          connectionModeRaw == VoiceConnectionMode.directGemini.rawValue
+            ? "“Hey Gemini” or “Gemini aç” starts a Direct Gemini session. “Kapan” ends it. Background listening keeps wake-word detection active while locked; no media is sent before activation."
+            : "Wake words are available with Direct Gemini.")) {
+          Toggle("Hey Gemini", isOn: $wakeWordEnabled)
+            .disabled(connectionModeRaw != VoiceConnectionMode.directGemini.rawValue)
+          Toggle("Background listening", isOn: $backgroundWakeWordEnabled)
+            .disabled(!wakeWordEnabled || connectionModeRaw != VoiceConnectionMode.directGemini.rawValue)
+        }
+
         if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue {
           Section(header: Text("Gemini API"), footer: Text(
             "The key is stored in iOS Keychain and used only to open a direct Gemini Live WebSocket. For production distribution, Google recommends short-lived ephemeral tokens from a trusted backend.")) {
             SecureField("Gemini API key", text: $geminiAPIKey)
               .textInputAutocapitalization(.never)
               .autocorrectionDisabled()
-            Toggle("Hey Gemini", isOn: $wakeWordEnabled)
-            Toggle("Background listening", isOn: $backgroundWakeWordEnabled)
-              .disabled(!wakeWordEnabled)
             Toggle("Show captions", isOn: $showCaptions)
           }
         } else {

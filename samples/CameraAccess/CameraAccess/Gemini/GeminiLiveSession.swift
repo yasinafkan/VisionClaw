@@ -350,8 +350,7 @@ final class GeminiLiveSession {
     if let input = content["inputTranscription"] as? [String: Any],
        let text = input["text"] as? String {
       onCaption?(text, false)
-      let normalized = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "tr_TR"))
-      if normalized.split(whereSeparator: { !$0.isLetter }).contains("kapan") {
+      if Self.matchesStopCommand(text) {
         onCommandToStop?()
       }
     }
@@ -373,6 +372,14 @@ final class GeminiLiveSession {
       audioDiagnostics.receivedPackets += 1
       publishAudioDiagnostics()
     }
+  }
+
+  static func matchesStopCommand(_ text: String) -> Bool {
+    let normalized = text.folding(
+      options: [.diacriticInsensitive, .caseInsensitive],
+      locale: Locale(identifier: "tr_TR")
+    )
+    return normalized.split(whereSeparator: { !$0.isLetter }).contains("kapan")
   }
 
   private func configureAudio() throws {

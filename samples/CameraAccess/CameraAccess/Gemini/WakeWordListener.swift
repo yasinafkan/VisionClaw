@@ -143,7 +143,7 @@ final class WakeWordListener {
     }
   }
 
-  func stop() {
+  func stop(deactivateAudioSession: Bool = true) {
     isStarting = false
     startGeneration &+= 1
     isListening = false
@@ -165,10 +165,12 @@ final class WakeWordListener {
     if audioEngine.isRunning { audioEngine.stop() }
     if hasActiveAudioSession {
       hasActiveAudioSession = false
-      do {
-        try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
-      } catch {
-        NSLog("[WakeWord] audio session deactivation failed: %@", error.localizedDescription)
+      if deactivateAudioSession {
+        do {
+          try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        } catch {
+          NSLog("[WakeWord] audio session deactivation failed: %@", error.localizedDescription)
+        }
       }
     }
   }

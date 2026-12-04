@@ -165,7 +165,14 @@ class ViewModelIntegrationTests: XCTestCase {
     XCTAssertTrue(WakeWordListener.matchesWakePhrase("Hey Gemini"))
     XCTAssertTrue(WakeWordListener.matchesWakePhrase("Hey Gemini, nasılsın?"))
     XCTAssertTrue(WakeWordListener.matchesWakePhrase("Gemini aç"))
+    XCTAssertTrue(WakeWordListener.matchesWakePhrase("GEMİNİ AÇ"))
     XCTAssertFalse(WakeWordListener.matchesWakePhrase("Gemini kapat"))
+  }
+
+  func testGeminiStopCommandMatchesKapan() {
+    XCTAssertTrue(GeminiLiveSession.matchesStopCommand("Kapan"))
+    XCTAssertTrue(GeminiLiveSession.matchesStopCommand("Kapan, teşekkürler"))
+    XCTAssertFalse(GeminiLiveSession.matchesStopCommand("Kapat"))
   }
 
 #if !arch(x86_64)
