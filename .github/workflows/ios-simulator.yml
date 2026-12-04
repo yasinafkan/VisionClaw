@@ -100,4 +100,6 @@ jobs:
             -only-testing:CameraAccessTests/ViewModelIntegrationTests/testGeminiPlaybackConvertsPCM16ToPlayerOutputFormat \
             -only-testing:CameraAccessTests/ViewModelIntegrationTests/testMicrophoneCaptureCannotBeClaimedByWakeWordAndGeminiSimultaneously \
             -only-testing:CameraAccessTests/ViewModelIntegrationTests/testWakeWordInputFormatRejectsInvalidSampleRateChannelsAndEncoding \
+            -only-testing:CameraAccessTests/ViewModelIntegrationTests/testWakeWordMatchesSupportedPhrases \
+            -only-testing:CameraAccessTests/ViewModelIntegrationTests/testGeminiStopCommandMatchesKapan \
             CODE_SIGNING_ALLOWED=NO
