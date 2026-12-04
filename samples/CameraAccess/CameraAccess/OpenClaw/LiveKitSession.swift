@@ -33,6 +33,7 @@ final class LiveKitSession: NSObject, ObservableObject {
   @Published private(set) var state: State = .disconnected
   @Published private(set) var agentStatus: AgentStatus = .none
   @Published private(set) var geminiAudioDiagnostics = GeminiLiveSession.AudioDiagnostics()
+  @Published private(set) var wakeWordDiagnostics = WakeWordDiagnostics()
 
   /// True while LiveKit is re-establishing a dropped connection mid-call. The
   /// call is still "connected" from the user's point of view, but nothing they
@@ -130,6 +131,9 @@ final class LiveKitSession: NSObject, ObservableObject {
     AudioManager.shared.isSpeakerOutputPreferred = false
     geminiSession.onAudioDiagnostics = { [weak self] diagnostics in
       self?.geminiAudioDiagnostics = diagnostics
+    }
+    wakeWordListener.onDiagnostics = { [weak self] diagnostics in
+      self?.wakeWordDiagnostics = diagnostics
     }
     geminiSession.onCaption = { [weak self] text, isAgent in
       self?.showCaption(text, isAgent: isAgent)

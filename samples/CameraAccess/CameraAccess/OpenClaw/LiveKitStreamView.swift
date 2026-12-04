@@ -158,6 +158,14 @@ struct LiveKitStreamView: View {
         .animation(.easeInOut(duration: 0.2), value: session.agentStatus)
       }
 
+      if connectionModeRaw == VoiceConnectionMode.directGemini.rawValue && !session.isActive {
+        VStack {
+          WakeWordDiagnosticsView(diagnostics: session.wakeWordDiagnostics)
+            .padding(.top, 104)
+          Spacer()
+        }
+      }
+
       // Agent-authored card (show_card tool): floats over the upper half,
       // latest card wins, swipe up or tap the X to dismiss.
       if let card = session.card {
@@ -512,6 +520,46 @@ private struct GeminiAudioDiagnosticsView: View {
       "Microphone level \(Int(diagnostics.microphoneLevel * 100)) percent. " +
         "Sent \(diagnostics.sentPackets) audio packets. Received \(diagnostics.receivedPackets) audio packets."
     )
+  }
+}
+
+private struct WakeWordDiagnosticsView: View {
+  let diagnostics: WakeWordDiagnostics
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 5) {
+      HStack {
+        Text("Uyandırma dinleyicisi")
+        Spacer(minLength: 8)
+        Text(diagnostics.isListening ? "Aktif" : "Pasif")
+          .foregroundStyle(diagnostics.isListening ? .green : .orange)
+      }
+      HStack(spacing: 8) {
+        Text("Mikrofon \(Int(diagnostics.microphoneLevel * 100))%")
+        ProgressView(value: Double(diagnostics.microphoneLevel))
+          .tint(.green)
+          .frame(width: 64)
+      }
+      Text("Son algılanan: \(diagnostics.lastRecognizedWords)")
+        .lineLimit(2)
+      Text("Mikrofon izni: \(diagnostics.microphonePermission) · Speech: \(diagnostics.speechRecognitionPermission)")
+        .lineLimit(2)
+      Text("Cihaz üstü tanıma: \(diagnostics.supportsOnDeviceRecognition.map { $0 ? "Var" : "Yok" } ?? "Bilinmiyor") · Mikrofon sahipliği: \(diagnostics.ownsMicrophone ? "Dinleyicide" : "Yok")")
+        .lineLimit(2)
+      if let error = diagnostics.error {
+        Text("Hata: \(error)")
+          .foregroundStyle(.orange)
+          .lineLimit(3)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .font(.system(size: 11, weight: .medium, design: .monospaced))
+    .foregroundStyle(.white)
+    .padding(.horizontal, 12)
+    .padding(.vertical, 9)
+    .frame(maxWidth: 340)
+    .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 8))
+    .accessibilityElement(children: .combine)
   }
 }
 

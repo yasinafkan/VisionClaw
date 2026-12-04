@@ -161,6 +161,13 @@ class ViewModelIntegrationTests: XCTestCase {
     ))
   }
 
+  func testWakeWordMatchesSupportedPhrases() {
+    XCTAssertTrue(WakeWordListener.matchesWakePhrase("Hey Gemini"))
+    XCTAssertTrue(WakeWordListener.matchesWakePhrase("Hey Gemini, nasılsın?"))
+    XCTAssertTrue(WakeWordListener.matchesWakePhrase("Gemini aç"))
+    XCTAssertFalse(WakeWordListener.matchesWakePhrase("Gemini kapat"))
+  }
+
 #if !arch(x86_64)
   func testVideoStreamingFlow() async throws {
     guard let camera = cameraKit else {

@@ -2,6 +2,30 @@ import AVFoundation
 import Foundation
 import Speech
 
+struct WakeWordDiagnostics: Equatable {
+  var isListening = false
+  var microphoneLevel: Float = 0
+  var lastRecognizedWords = "—"
+  var microphonePermission = "Bilinmiyor"
+  var speechRecognitionPermission = "Bilinmiyor"
+  var supportsOnDeviceRecognition: Bool?
+  var ownsMicrophone = false
+  var error: String?
+}
+
+private final class WakeWordMeterThrottle: @unchecked Sendable {
+  private let lock = NSLock()
+  private var lastReportAt: TimeInterval = 0
+
+  func shouldReport(at time: TimeInterval) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    guard time - lastReportAt >= 0.2 else { return false }
+    lastReportAt = time
+    return true
+  }
+}
+
 @MainActor
 enum MicrophoneCaptureCoordinator {
   private static var activeOwner: UUID?
@@ -52,16 +76,46 @@ final class WakeWordListener {
   private var restartingRecognition = false
   private var hasActiveAudioSession = false
   private(set) var isListening = false
+  private(set) var diagnostics = WakeWordDiagnostics()
+  var onDiagnostics: ((WakeWordDiagnostics) -> Void)?
+  private let meterThrottle = WakeWordMeterThrottle()
+
+  init() {
+    diagnostics.microphonePermission = Self.microphonePermissionDescription(
+      AVAudioSession.sharedInstance().recordPermission
+    )
+    diagnostics.speechRecognitionPermission = Self.speechPermissionDescription(
+      SFSpeechRecognizer.authorizationStatus()
+    )
+    diagnostics.supportsOnDeviceRecognition = recognizer?.supportsOnDeviceRecognition
+  }
 
   func start(onWake: @escaping () -> Void) {
     guard !isListening, !isStarting else { return }
     guard MicrophoneCaptureCoordinator.claim(microphoneClaimID) else {
-      NSLog("[WakeWord] microphone is owned by another audio session")
+      updateDiagnostics {
+        $0.ownsMicrophone = false
+        $0.error = "Mikrofon başka bir ses oturumu tarafından kullanılıyor."
+      }
       return
+    }
+    updateDiagnostics {
+      $0.ownsMicrophone = true
+      $0.microphonePermission = Self.microphonePermissionDescription(
+        AVAudioSession.sharedInstance().recordPermission
+      )
+      $0.speechRecognitionPermission = Self.speechPermissionDescription(
+        SFSpeechRecognizer.authorizationStatus()
+      )
+      $0.supportsOnDeviceRecognition = recognizer?.supportsOnDeviceRecognition
+      $0.error = nil
     }
     guard let recognizer, recognizer.supportsOnDeviceRecognition else {
       MicrophoneCaptureCoordinator.release(microphoneClaimID)
-      NSLog("[WakeWord] on-device Turkish speech recognition is unavailable")
+      updateDiagnostics {
+        $0.ownsMicrophone = false
+        $0.error = "Türkçe cihaz üstü Speech Recognition kullanılamıyor."
+      }
       return
     }
     isStarting = true
@@ -72,10 +126,16 @@ final class WakeWordListener {
       Task { @MainActor [weak self] in
         guard let self else { return }
         guard self.isStarting, self.startGeneration == generation else { return }
+        self.updateDiagnostics {
+          $0.speechRecognitionPermission = Self.speechPermissionDescription(authorization)
+        }
         guard authorization == .authorized else {
           self.isStarting = false
           MicrophoneCaptureCoordinator.release(self.microphoneClaimID)
-          NSLog("[WakeWord] speech recognition permission was not granted")
+          self.updateDiagnostics {
+            $0.ownsMicrophone = false
+            $0.error = "Speech Recognition izni verilmedi. Ayarlar'dan izin verin."
+          }
           return
         }
         await self.startAfterPermissions(generation: generation)
@@ -88,6 +148,11 @@ final class WakeWordListener {
     startGeneration &+= 1
     isListening = false
     MicrophoneCaptureCoordinator.release(microphoneClaimID)
+    updateDiagnostics {
+      $0.isListening = false
+      $0.ownsMicrophone = false
+      $0.microphoneLevel = 0
+    }
     if tapInstalled {
       audioEngine.inputNode.removeTap(onBus: 0)
       tapInstalled = false
@@ -111,6 +176,9 @@ final class WakeWordListener {
   private func startAfterPermissions(generation: Int) async {
     guard isStarting, startGeneration == generation else { return }
     let audioSession = AVAudioSession.sharedInstance()
+    updateDiagnostics {
+      $0.microphonePermission = Self.microphonePermissionDescription(audioSession.recordPermission)
+    }
     if audioSession.recordPermission != .granted {
       let granted = await withCheckedContinuation { continuation in
         audioSession.requestRecordPermission { continuation.resume(returning: $0) }
@@ -119,7 +187,11 @@ final class WakeWordListener {
         guard startGeneration == generation else { return }
         isStarting = false
         MicrophoneCaptureCoordinator.release(microphoneClaimID)
-        if !granted { NSLog("[WakeWord] microphone permission was not granted") }
+        updateDiagnostics {
+          $0.ownsMicrophone = false
+          $0.microphonePermission = Self.microphonePermissionDescription(audioSession.recordPermission)
+          if !granted { $0.error = "Mikrofon izni verilmedi. Ayarlar'dan izin verin." }
+        }
         return
       }
     }
@@ -141,15 +213,20 @@ final class WakeWordListener {
       guard MicrophoneCaptureCoordinator.owns(microphoneClaimID),
         MicrophoneCaptureCoordinator.isValidInputFormat(format) else {
         throw NSError(domain: "WakeWordListener", code: 1,
-                      userInfo: [NSLocalizedDescriptionKey: "Microphone input is unavailable."])
+                      userInfo: [NSLocalizedDescriptionKey: "Mikrofon girişi kullanılamıyor."])
       }
-      isListening = true
       guard beginRecognition(on: input, format: format) else {
         throw NSError(domain: "WakeWordListener", code: 2,
-              userInfo: [NSLocalizedDescriptionKey: "Microphone input format is unavailable."])
+              userInfo: [NSLocalizedDescriptionKey: "Mikrofon giriş biçimi kullanılamıyor."])
       }
       try audioEngine.start()
       isStarting = false
+      isListening = true
+      updateDiagnostics {
+        $0.isListening = true
+        $0.ownsMicrophone = MicrophoneCaptureCoordinator.owns(microphoneClaimID)
+        $0.error = nil
+      }
     } catch {
       isStarting = false
       isListening = false
@@ -171,40 +248,55 @@ final class WakeWordListener {
         }
       }
       MicrophoneCaptureCoordinator.release(microphoneClaimID)
+      updateDiagnostics {
+        $0.isListening = false
+        $0.ownsMicrophone = false
+        $0.microphoneLevel = 0
+        $0.error = error.localizedDescription
+      }
       NSLog("[WakeWord] could not start local recognition: %@", error.localizedDescription)
     }
   }
 
   private func beginRecognition(on input: AVAudioInputNode, format: AVAudioFormat) -> Bool {
-    guard isListening, !tapInstalled, let recognizer,
+    guard (isListening || isStarting), !tapInstalled, let recognizer,
           MicrophoneCaptureCoordinator.owns(microphoneClaimID),
           MicrophoneCaptureCoordinator.isValidInputFormat(format) else { return false }
     let request = SFSpeechAudioBufferRecognitionRequest()
     request.shouldReportPartialResults = true
     request.requiresOnDeviceRecognition = true
     self.request = request
-    input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+    let meterThrottle = self.meterThrottle
+    input.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
       request.append(buffer)
+      guard meterThrottle.shouldReport(at: ProcessInfo.processInfo.systemUptime) else { return }
+      let level = Self.normalizedLevel(for: buffer)
+      Task { @MainActor [weak self] in
+        guard let self, self.isListening else { return }
+        self.updateDiagnostics { $0.microphoneLevel = level }
+      }
     }
     tapInstalled = true
     recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
       guard let result else {
-        if let error {
-          Task { @MainActor [weak self] in self?.restartAfterRecognitionEnded(error) }
-        }
+        Task { @MainActor [weak self] in self?.restartAfterRecognitionEnded(error) }
         return
       }
       let text = result.bestTranscription.formattedString
-      let normalized = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "tr_TR"))
-      if normalized.contains("hey gemini") || normalized.contains("hey cemini") {
-        Task { @MainActor [weak self] in
-          guard let self, self.isListening else { return }
+      let isFinal = result.isFinal
+      Task { @MainActor [weak self] in
+        guard let self, self.isListening else { return }
+        self.updateDiagnostics {
+          $0.lastRecognizedWords = text
+          $0.error = nil
+        }
+        if Self.matchesWakePhrase(text) {
           let callback = self.onWake
           self.stop()
           callback?()
+        } else if isFinal {
+          self.restartAfterRecognitionEnded(nil)
         }
-      } else if result.isFinal {
-        Task { @MainActor [weak self] in self?.restartAfterRecognitionEnded(nil) }
       }
     }
     return true
@@ -214,6 +306,7 @@ final class WakeWordListener {
     guard isListening, !restartingRecognition else { return }
     restartingRecognition = true
     if let error {
+      updateDiagnostics { $0.error = error.localizedDescription }
       NSLog("[WakeWord] local recognition restarted: %@", error.localizedDescription)
     }
     if tapInstalled {
@@ -228,9 +321,71 @@ final class WakeWordListener {
     guard beginRecognition(on: input, format: format) else {
       restartingRecognition = false
       stop()
+      updateDiagnostics { $0.error = "Mikrofon biçimi değişti; dinleyici yeniden başlatılamadı." }
       NSLog("[WakeWord] microphone format became unavailable")
       return
     }
     restartingRecognition = false
+  }
+
+  static func matchesWakePhrase(_ text: String) -> Bool {
+    let folded = text.folding(
+      options: [.diacriticInsensitive, .caseInsensitive],
+      locale: Locale(identifier: "tr_TR")
+    )
+    let normalized = folded.split(whereSeparator: { !$0.isLetter }).joined(separator: " ")
+    return normalized.contains("hey gemini") || normalized.contains("hey cemini") ||
+      normalized.contains("gemini ac")
+  }
+
+  private func updateDiagnostics(_ update: (inout WakeWordDiagnostics) -> Void) {
+    update(&diagnostics)
+    onDiagnostics?(diagnostics)
+  }
+
+  private static func microphonePermissionDescription(_ permission: AVAudioSession.RecordPermission) -> String {
+    switch permission {
+    case .granted: return "Verildi"
+    case .denied: return "Reddedildi"
+    case .undetermined: return "Sorulmadı"
+    @unknown default: return "Bilinmiyor"
+    }
+  }
+
+  private static func speechPermissionDescription(_ authorization: SFSpeechRecognizerAuthorizationStatus) -> String {
+    switch authorization {
+    case .authorized: return "Verildi"
+    case .denied: return "Reddedildi"
+    case .restricted: return "Kısıtlı"
+    case .notDetermined: return "Sorulmadı"
+    @unknown default: return "Bilinmiyor"
+    }
+  }
+
+  nonisolated private static func normalizedLevel(for buffer: AVAudioPCMBuffer) -> Float {
+    let frameCount = Int(buffer.frameLength)
+    let channelCount = Int(buffer.format.channelCount)
+    guard frameCount > 0, channelCount > 0 else { return 0 }
+    let floatSamples = buffer.floatChannelData
+    let int16Samples = buffer.int16ChannelData
+    guard floatSamples != nil || int16Samples != nil else { return 0 }
+    var sumSquares = 0.0
+    for channel in 0..<channelCount {
+      for frame in 0..<frameCount {
+        let sample: Double
+        if let floatSamples {
+          sample = Double(floatSamples[channel][frame])
+        } else if let int16Samples {
+          sample = Double(int16Samples[channel][frame]) / Double(Int16.max)
+        } else {
+          return 0
+        }
+        sumSquares += sample * sample
+      }
+    }
+    let rms = sqrt(sumSquares / Double(frameCount * channelCount))
+    guard rms > 0 else { return 0 }
+    let decibels = 20 * log10(rms)
+    return Float(min(1, max(0, (decibels + 60) / 60)))
   }
 }
