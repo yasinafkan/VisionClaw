@@ -125,7 +125,7 @@ class ViewModelIntegrationTests: XCTestCase {
     XCTAssertFalse(MicrophoneCaptureCoordinator.isValidInputFormat(
       sampleRate: 48_000,
       channelCount: 1,
-      commonFormat: .other
+      commonFormat: .otherFormat
     ))
   }
 

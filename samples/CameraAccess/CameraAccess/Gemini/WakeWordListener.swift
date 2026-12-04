@@ -26,7 +26,7 @@ enum MicrophoneCaptureCoordinator {
     channelCount: UInt32,
     commonFormat: AVAudioCommonFormat
   ) -> Bool {
-    sampleRate.isFinite && sampleRate > 0 && channelCount > 0 && commonFormat != .other
+    sampleRate.isFinite && sampleRate > 0 && channelCount > 0 && commonFormat != .otherFormat
   }
 
   static func isValidInputFormat(_ format: AVAudioFormat) -> Bool {
