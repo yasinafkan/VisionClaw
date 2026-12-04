@@ -14,7 +14,7 @@
 // streaming, photo capture, and device management workflows without physical hardware.
 //
 
-#if canImport(MWDATMockDevice)
+#if canImport(MWDATMockDevice) && !arch(x86_64)
 
 import Foundation
 import MWDATMockDevice

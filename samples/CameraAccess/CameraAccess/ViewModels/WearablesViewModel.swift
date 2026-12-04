@@ -17,7 +17,7 @@
 import MWDATCore
 import SwiftUI
 
-#if canImport(MWDATMockDevice)
+#if canImport(MWDATMockDevice) && !arch(x86_64)
 import MWDATMockDevice
 #endif
 
@@ -72,7 +72,7 @@ class WearablesViewModel: ObservableObject {
     deviceStreamTask = Task {
       for await devices in wearables.devicesStream() {
         self.devices = devices
-        #if canImport(MWDATMockDevice)
+        #if canImport(MWDATMockDevice) && !arch(x86_64)
         self.hasMockDevice = !MockDeviceKit.shared.pairedDevices.isEmpty
         #endif
         // Monitor compatibility for each device

@@ -15,7 +15,7 @@
 // comprehensive testing of streaming, photo capture, and error handling workflows.
 //
 
-#if canImport(MWDATMockDevice)
+#if canImport(MWDATMockDevice) && !arch(x86_64)
 
 import MWDATMockDevice
 import SwiftUI

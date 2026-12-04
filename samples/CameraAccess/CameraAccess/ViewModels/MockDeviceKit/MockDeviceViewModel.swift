@@ -14,7 +14,7 @@
 // and media content (camera feeds and captured images).
 //
 
-#if canImport(MWDATMockDevice)
+#if canImport(MWDATMockDevice) && !arch(x86_64)
 
 import Foundation
 import MWDATMockDevice

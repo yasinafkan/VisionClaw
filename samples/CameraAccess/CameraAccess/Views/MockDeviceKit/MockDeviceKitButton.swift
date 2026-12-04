@@ -12,7 +12,7 @@
 // Specialized button component for mock device controls in the debug interface.
 //
 
-#if canImport(MWDATMockDevice)
+#if canImport(MWDATMockDevice) && !arch(x86_64)
 
 import SwiftUI
 

@@ -14,7 +14,7 @@
 // without requiring physical Meta hardware.
 //
 
-#if canImport(MWDATMockDevice)
+#if canImport(MWDATMockDevice) && !arch(x86_64)
 
 import Foundation
 import SwiftUI

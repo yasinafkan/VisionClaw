@@ -21,7 +21,7 @@ import MWDATCore
 import Security
 import SwiftUI
 
-#if canImport(MWDATMockDevice)
+#if canImport(MWDATMockDevice) && !arch(x86_64)
 import MWDATMockDevice
 #endif
 
@@ -493,7 +493,7 @@ private struct GlassesCapableRootView: View {
   let wearables: WearablesInterface
   @StateObject private var viewModel: WearablesViewModel
 
-  #if canImport(MWDATMockDevice)
+  #if canImport(MWDATMockDevice) && !arch(x86_64)
   // Debug menu for simulating device connections during development
   @StateObject private var debugMenuViewModel = DebugMenuViewModel(mockDeviceKit: MockDeviceKit.shared)
   #endif
@@ -514,7 +514,7 @@ private struct GlassesCapableRootView: View {
       } message: {
         Text(viewModel.errorMessage)
       }
-      #if canImport(MWDATMockDevice)
+      #if canImport(MWDATMockDevice) && !arch(x86_64)
       .sheet(isPresented: $debugMenuViewModel.showDebugMenu) {
         MockDeviceKitView(viewModel: debugMenuViewModel.mockDeviceKitViewModel)
       }
